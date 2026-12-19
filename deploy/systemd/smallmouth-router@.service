@@ -1,0 +1,28 @@
+# One router process per "slot" (a / b). Only one slot is normally active; an update starts the idle slot with the
+# new release, waits for READY, then stops the old slot — which drains its in-flight streams before it exits.
+[Unit]
+Description=smaLLMouth router (slot %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=smallmouth
+Group=smallmouth
+EnvironmentFile=/etc/smallmouth/router.env
+ExecStart=/opt/smallmouth/slots/%i/smallmouth-router
+Restart=on-failure
+RestartSec=1
+TimeoutStartSec=30
+# a stop waits for running streams to finish (the process exits as soon as the last one is done)
+TimeoutStopSec=2h
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/smallmouth
+
+[Install]
+WantedBy=multi-user.target

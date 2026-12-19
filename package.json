@@ -1,0 +1,26 @@
+{
+  "name": "smallmouth-ai",
+  "version": "0.1.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "web"
+  ],
+  "description": "smaLLMouth — TypeScript workspace: SolidJS dashboard UI (web/), black-box tests (tests/), and ops/dev tools (tools/). Services are Rust (crates/).",
+  "scripts": {
+    "typecheck": "tsc -p tests --noEmit && tsc -p tools --noEmit && npm --workspace web run typecheck",
+    "build:web": "npm --workspace web run build",
+    "build:tests": "tsc -p tests",
+    "build:tools": "tsc -p tools",
+    "test": "node tests/e2e.ts",
+    "test:ha": "node tests/ha.ts",
+    "test:hotswap": "node tests/hotswap.ts",
+    "rollout": "node tools/rollout.ts",
+    "demo": "node tools/demo.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0"
+  }
+}

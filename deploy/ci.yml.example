@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-and-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install JS/TS workspace dependencies
+        run: npm ci
+
+      - name: Check Rust formatting/lints and unit tests
+        run: |
+          cargo clippy --workspace --all-targets
+          cargo test --workspace
+
+      - name: Verify ts-rs generated TypeScript types are up to date
+        run: git diff --exit-code web/src/generated
+
+      - name: Typecheck TypeScript (web, tests, tools) and build web UI
+        run: |
+          npm run typecheck
+          npm run build:web
+
+      - name: Build binaries and run E2E, HA, and Linux hot-swap suites
+        run: |
+          cargo build --workspace
+          npm test
+          npm run test:ha
+          npm run test:hotswap

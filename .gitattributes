@@ -1,0 +1,2 @@
+# The deploy scripts, unit files and keepalived template run on Linux, so every checkout keeps LF endings.
+* text=auto eol=lf

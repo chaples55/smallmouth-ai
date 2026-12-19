@@ -1,0 +1,21 @@
+# The dashboard is its own service. It restarts in well under a second and never touches live API traffic.
+[Unit]
+Description=smaLLMouth dashboard
+After=network-online.target
+
+[Service]
+User=smallmouth
+Group=smallmouth
+EnvironmentFile=/etc/smallmouth/router.env
+Environment=WEB_DIR=/opt/smallmouth/dashboard/web
+ExecStart=/opt/smallmouth/dashboard/smallmouth-dashboard
+Restart=always
+RestartSec=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/smallmouth
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,39 @@
+# smaLLMouth VIP — tuned for a ≤3 s swap.
+#   router/process failure : check fails twice (2 × 1 s) → this node leaves MASTER with a priority-0 advert → peer takes over at once
+#   whole host / NIC dead  : peer sees no advert for 3 × 0.5 s + skew ≈ 1.8 s
+#   planned handoff        : `systemctl stop keepalived` on the holder (priority-0 advert) = instant takeover, then start it again
+# Both nodes start as BACKUP with `nopreempt`: the VIP only moves when something fails or on a deliberate handoff,
+# never "back" on its own in the middle of someone's stream.
+global_defs {
+  enable_script_security
+  script_user root
+  vrrp_version 3
+  vrrp_garp_master_delay 1
+  vrrp_garp_master_repeat 3
+  vrrp_garp_master_refresh 0
+}
+vrrp_script chk_router {
+  script "/usr/bin/curl -sf -o /dev/null --max-time 1 http://127.0.0.1:@API_PORT@/health"
+  interval 1
+  timeout 2
+  fall 2
+  rise 2
+}
+vrrp_instance SMALLMOUTH {
+  state BACKUP
+  nopreempt
+  interface eth0
+  virtual_router_id 53
+  priority @PRIORITY@
+  advert_int 0.5
+  unicast_src_ip @SELF_IP@
+  unicast_peer {
+    @PEER_IP@
+  }
+  virtual_ipaddress {
+    @VIP@/24 dev eth0
+  }
+  track_script {
+    chk_router
+  }
+}

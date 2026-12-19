@@ -1,0 +1,8 @@
+data/
+target/
+node_modules/
+dist/
+*.log
+first-run.txt
+.vite/
+deploy/nodes.json

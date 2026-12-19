@@ -174,6 +174,13 @@ fn model_obj(snap: &Snapshot) -> Value {
         "context_length": c.context_window, "max_model_len": c.context_window, "context_window": c.context_window})
 }
 
+fn safe_header_value(s: &str) -> Option<HeaderValue> {
+    if let Ok(v) = HeaderValue::from_str(s) {
+        return Some(v);
+    }
+    let ascii: String = s.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '-' }).collect();
+    HeaderValue::from_str(ascii.trim()).ok()
+}
 const SKIP_REQ: [&str; 9] = ["host", "content-length", "connection", "authorization", "x-api-key", "accept-encoding", "transfer-encoding", "keep-alive", "upgrade"];
 const SKIP_RESP: [&str; 6] = ["content-length", "transfer-encoding", "connection", "content-encoding", "keep-alive", "upgrade"];
 
@@ -334,7 +341,9 @@ async fn try_backend(
             }
             out = out.header(k, v);
         }
-        out = out.header("x-smallmouth-backend", b.name.as_str());
+        if let Some(hv) = safe_header_value(&b.name) {
+            out = out.header("x-smallmouth-backend", hv);
+        }
         let name = snap.cfg.public_model_name.clone();
 
         if ctype.contains("text/event-stream") {

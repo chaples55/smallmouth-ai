@@ -37,24 +37,29 @@ pub async fn sync_once(app: &Arc<App>) {
             }
             let rev = j.get("rev").and_then(|r| r.as_i64()).unwrap_or(0);
             let Some(remote) = j.get("config").and_then(|c| c.as_object()) else { return };
-            if rev == snap.cfg.rev {
-                return;
-            }
-            let mut mine = serde_json::to_value(&snap.cfg).unwrap_or(Value::Null);
-            if let Some(m) = mine.as_object_mut() {
-                for k in SYNC_KEYS {
-                    if let Some(v) = remote.get(k) {
-                        m.insert(k.to_string(), v.clone());
+            // Merge atomically under the write lock against the CURRENT config so a concurrent
+            // promote or PUT /api/ha can never be clobbered by a stale pre-await snapshot.
+            let applied = app.try_mutate_raw(|cur| -> Result<Option<(usize, usize)>, String> {
+                if cur.ha.role != HaRole::Replica || cur.rev == rev {
+                    return Ok(None);
+                }
+                let mut mine = serde_json::to_value(&*cur).map_err(|e| e.to_string())?;
+                if let Some(m) = mine.as_object_mut() {
+                    for k in SYNC_KEYS {
+                        if let Some(v) = remote.get(k) {
+                            m.insert(k.to_string(), v.clone());
+                        }
                     }
+                    m.insert("rev".into(), Value::from(rev));
                 }
-                m.insert("rev".into(), Value::from(rev));
-            }
-            match serde_json::from_value::<Config>(mine) {
-                Ok(c) => {
-                    let (nb, nu) = (c.backends.len(), c.users.len());
-                    app.replace(c);
-                    app.event("config", format!("config synced from peer ({nb} servers, {nu} users)"));
-                }
+                let next = serde_json::from_value::<Config>(mine).map_err(|e| e.to_string())?;
+                let counts = (next.backends.len(), next.users.len());
+                *cur = next;
+                Ok(Some(counts))
+            });
+            match applied {
+                Ok(Some((nb, nu))) => app.event("config", format!("config synced from peer ({nb} servers, {nu} users)")),
+                Ok(None) => {}
                 Err(e) => crate::warn!("peer config not understood: {e}"),
             }
         }

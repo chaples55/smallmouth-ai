@@ -1,6 +1,6 @@
 //! Readiness probing: `/health` AND `/v1/models` (and optionally a 1-token completion while idle).
 use crate::config::Backend;
-use crate::state::App;
+use crate::state::{App, ProbingGuard};
 use crate::util::now_ms;
 use api_types::BackendStatus;
 use serde_json::{json, Value};
@@ -61,19 +61,22 @@ pub async fn probe_backend(app: &Arc<App>, b: &Backend) {
     }
     let snap = app.snap();
     let p = &snap.cfg.probe;
+    let Some(_probe_guard) = ProbingGuard::try_acquire(&rt) else {
+        return;
+    };
     {
         let mut s = rt.st.lock().unwrap();
-        if s.probing {
-            return;
-        }
         // a server that is demonstrably streaming bytes right now is alive — skip the probe
-        if rt.inflight.load(Ordering::Relaxed) > 0 && now_ms() - rt.last_byte_at.load(Ordering::Relaxed) < (p.interval_ms * 2) as i64 && s.ready {
+        if rt.inflight.load(Ordering::Relaxed) > 0 && now_ms() - rt.last_byte_at.load(Ordering::Relaxed) < p.interval_ms.saturating_mul(2) as i64 && s.ready {
             s.last_probe_at = now_ms();
             return;
         }
-        s.probing = true;
     }
-    let hp = b.health_path.clone().filter(|h| !h.is_empty()).unwrap_or_else(|| "/health".into());
+    let hp = match b.health_path.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) if h.starts_with('/') => h.to_string(),
+        Some(h) => format!("/{h}"),
+        None => "/health".into(),
+    };
     let (h, m) = tokio::join!(breq(app, b, "GET", &hp, p.timeout_ms, None), breq(app, b, "GET", "/v1/models", p.timeout_ms, None));
     {
         let mut s = rt.st.lock().unwrap();
@@ -100,11 +103,15 @@ pub async fn probe_backend(app: &Arc<App>, b: &Backend) {
     if ready && h.status == Some(503) { ready = false; reason = "loading (health 503)".into(); }
     else if ready && h.status.map(|s| s >= 500).unwrap_or(false) { ready = false; reason = format!("health HTTP {}", h.status.unwrap()); }
 
+    let mut deep_timed_out = false;
+    let mut deep_loading = false;
     if ready && b.deep_probe {
         let due = rt.inflight.load(Ordering::Relaxed) == 0 && now_ms() - rt.st.lock().unwrap().last_deep_at > p.deep_interval_ms as i64;
         if due {
             rt.st.lock().unwrap().last_deep_at = now_ms();
             let d = breq(app, b, "POST", "/v1/chat/completions", 60_000, Some(json!({"model": models.first().cloned().unwrap_or_else(|| "x".into()), "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}], "stream": false}))).await;
+            deep_timed_out = d.err.as_deref() == Some("TIMEOUT");
+            deep_loading = d.status == Some(503);
             let mut s = rt.st.lock().unwrap();
             s.deep_ok = d.status == Some(200);
             if !s.deep_ok { s.deep_reason = format!("deep probe {}", d.status.map(|x| x.to_string()).or(d.err).unwrap_or_default()); }
@@ -116,18 +123,18 @@ pub async fn probe_backend(app: &Arc<App>, b: &Backend) {
     if ready {
         {
             let mut s = rt.st.lock().unwrap();
-            s.fails = 0; s.soft_since = 0; s.models = models.clone(); s.served = models.first().cloned(); s.probing = false;
+            s.fails = 0; s.soft_since = 0; s.models = models.clone(); s.served = models.first().cloned();
         }
         app.set_ready(b, true, &if models.is_empty() { "health ok".to_string() } else { format!("serving {}", models[0]) }, Some(BackendStatus::Ready));
         return;
     }
-    let timed_out = h.err.as_deref() == Some("TIMEOUT") || m.err.as_deref() == Some("TIMEOUT");
+    let timed_out = h.err.as_deref() == Some("TIMEOUT") || m.err.as_deref() == Some("TIMEOUT") || deep_timed_out;
     if !timed_out {
         {
             let mut s = rt.st.lock().unwrap();
-            s.fails = 0; s.soft_since = 0; s.probing = false;
+            s.fails = 0; s.soft_since = 0;
         }
-        let loading = h.status == Some(503) || m.status == Some(503);
+        let loading = h.status == Some(503) || m.status == Some(503) || deep_loading;
         app.set_ready(b, false, if reason.is_empty() { "unreachable" } else { &reason }, Some(if loading { BackendStatus::Loading } else { BackendStatus::Down }));
         return;
     }
@@ -135,7 +142,6 @@ pub async fn probe_backend(app: &Arc<App>, b: &Backend) {
     let mark_down;
     {
         let mut s = rt.st.lock().unwrap();
-        s.probing = false;
         if s.soft_since == 0 { s.soft_since = now_ms(); }
         if rt.inflight.load(Ordering::Relaxed) > 0 && now_ms() - s.soft_since < p.busy_grace_ms as i64 {
             return;

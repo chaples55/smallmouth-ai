@@ -140,10 +140,53 @@ impl Snapshot {
     }
 }
 
-pub fn write_atomic<T: Serialize>(path: &Path, v: &T) -> std::io::Result<()> {
+pub fn write_atomic_mode<T: Serialize>(path: &Path, v: &T, secret: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let data = serde_json::to_vec_pretty(v).map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret;
+    let mut f = opts.open(&tmp)?;
+    f.write_all(&data)?;
+    f.sync_all()?;
+    drop(f);
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     std::fs::rename(&tmp, path)
+}
+
+pub fn write_atomic<T: Serialize>(path: &Path, v: &T) -> std::io::Result<()> {
+    write_atomic_mode(path, v, false)
+}
+
+fn write_secret_text(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 pub fn config_path(dir: &Path) -> PathBuf {
@@ -225,15 +268,10 @@ pub fn load_or_init(dir: &Path) -> Config {
     c.rev = if replica { 0 } else { now_ms() };
     let txt = format!("FIRST RUN CREDENTIALS (delete this file once stored)\nadmin password: {pw}\nowner API key:  {key}\nHA sync token:  {}\n", c.ha.sync_token);
     let f = dir.join("first-run.txt");
-    if std::fs::write(&f, txt).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600));
-        }
+    if write_secret_text(&f, &txt).is_ok() {
         crate::info!("First run — credentials written to {}", f.display());
     }
-    let _ = write_atomic(&config_path(dir), &c);
+    let _ = write_atomic_mode(&config_path(dir), &c, true);
     c
 }
 
@@ -251,7 +289,7 @@ pub fn control_token(dir: &Path) -> String {
         }
     }
     let t = rid(24);
-    let _ = std::fs::write(&f, format!("{t}\n"));
+    let _ = write_secret_text(&f, &format!("{t}\n"));
     crate::info!("Generated control token at {}", f.display());
     t
 }

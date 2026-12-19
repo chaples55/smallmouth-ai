@@ -22,7 +22,6 @@ pub struct RtState {
     pub last_probe_at: i64,
     pub last_change: i64,
     pub probe_ms: Option<i64>,
-    pub probing: bool,
     pub deep_ok: bool,
     pub deep_reason: String,
     pub last_deep_at: i64,
@@ -30,6 +29,7 @@ pub struct RtState {
 
 pub struct Rt {
     pub st: Mutex<RtState>,
+    pub probing: AtomicBool,
     pub inflight: AtomicI64,
     pub last_byte_at: AtomicI64,
     /// Fired when the server goes down so requests still waiting for a first byte can fail over.
@@ -40,12 +40,26 @@ impl Rt {
         Rt {
             st: Mutex::new(RtState {
                 ready: false, status: BackendStatus::Unknown, reason: "not probed yet".into(), models: vec![], served: None, fails: 0, soft_since: 0,
-                last_probe_at: 0, last_change: now_ms(), probe_ms: None, probing: false, deep_ok: true, deep_reason: String::new(), last_deep_at: 0,
+                last_probe_at: 0, last_change: now_ms(), probe_ms: None, deep_ok: true, deep_reason: String::new(), last_deep_at: 0,
             }),
+            probing: AtomicBool::new(false),
             inflight: AtomicI64::new(0),
             last_byte_at: AtomicI64::new(0),
             down: Notify::new(),
         }
+    }
+}
+
+/// Holds a backend's probing lock for the lifetime of an in-flight probe (even across future cancellation).
+pub struct ProbingGuard(Arc<Rt>);
+impl ProbingGuard {
+    pub fn try_acquire(rt: &Arc<Rt>) -> Option<Self> {
+        rt.probing.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| ProbingGuard(rt.clone()))
+    }
+}
+impl Drop for ProbingGuard {
+    fn drop(&mut self) {
+        self.0.probing.store(false, Ordering::Release);
     }
 }
 
@@ -136,7 +150,26 @@ impl App {
         Ok(r)
     }
 
-    /// Replace the whole config (HA mirror / reload from disk); `rev` is kept exactly as given.
+    /// Mutate the config atomically under the write lock without changing `rev` (e.g. local HA settings or sync).
+    /// Returning `Ok(None)` leaves the config untouched.
+    pub fn try_mutate_raw<R, E>(&self, f: impl FnOnce(&mut Config) -> Result<Option<R>, E>) -> Result<Option<R>, E> {
+        let r;
+        {
+            let mut g = self.snap.write().unwrap();
+            let mut c = g.cfg.clone();
+            r = f(&mut c)?;
+            if r.is_some() {
+                self.persist(&c);
+                *g = Arc::new(Snapshot::new(c));
+            }
+        }
+        if r.is_some() {
+            self.sync_rts();
+        }
+        Ok(r)
+    }
+
+    /// Replace the whole config (reload from disk); `rev` is kept exactly as given.
     pub fn replace(&self, c: Config) {
         {
             let mut g = self.snap.write().unwrap();
@@ -149,7 +182,7 @@ impl App {
     /// Only the owner (the process holding the control port) ever writes the shared file.
     fn persist(&self, c: &Config) {
         if self.owner.load(Ordering::Relaxed) {
-            if let Err(e) = write_atomic(&config_path(&self.data_dir), c) {
+            if let Err(e) = write_atomic_mode(&config_path(&self.data_dir), c, true) {
                 crate::warn!("config save failed: {e}");
             }
         }

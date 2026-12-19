@@ -287,7 +287,14 @@ fn read_backend(b: &BackendInput, o: &mut Backend) -> Result<(), ApiErr> {
     if let Some(v) = b.deep_probe { o.deep_probe = v; }
     if let Some(h) = &b.health_path {
         let h = h.trim();
-        o.health_path = if h.is_empty() { None } else { Some(h.to_string()) };
+        if h.is_empty() {
+            o.health_path = None;
+        } else {
+            if h.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return bad("invalid healthPath");
+            }
+            o.health_path = Some(if h.starts_with('/') { h.to_string() } else { format!("/{h}") });
+        }
     }
     if let Some(x) = &b.extra_body {
         let v = match x {
@@ -461,17 +468,21 @@ async fn get_ha(State(app): S) -> Json<HaView> {
 }
 
 async fn put_ha(State(app): S, Json(i): Json<HaUpdate>) -> R<HaView> {
-    let mut cfg = app.snap().cfg.clone();
-    if let Some(r) = i.role { cfg.ha.role = r; }
-    if let Some(p) = &i.peer_url {
-        let v = p.trim();
-        cfg.ha.peer_url = if !v.is_empty() && !v.to_lowercase().starts_with("http://") && !v.to_lowercase().starts_with("https://") { format!("http://{v}") } else { v.to_string() };
-    }
-    if let Some(t) = &i.sync_token { if !t.trim().is_empty() { cfg.ha.sync_token = t.trim().to_string(); } }
-    if let Some(n) = &i.node_name { let n: String = n.trim().chars().take(40).collect(); if !n.is_empty() { cfg.ha.node_name = n; } }
-    if cfg.ha.role == HaRole::Replica && cfg.ha.peer_url.is_empty() { return bad("a replica needs the primary's control URL"); }
-    let role = cfg.ha.role;
-    app.replace(cfg);
+    let role = app.try_mutate_raw(|cfg| -> Result<Option<HaRole>, ApiErr> {
+        if let Some(r) = i.role { cfg.ha.role = r; }
+        if let Some(p) = &i.peer_url {
+            let v = p.trim();
+            if v.is_empty() {
+                cfg.ha.peer_url.clear();
+            } else {
+                cfg.ha.peer_url = norm_url(v).map_err(|e| ApiErr(400, format!("invalid peerUrl: {e}")))?;
+            }
+        }
+        if let Some(t) = &i.sync_token { if !t.trim().is_empty() { cfg.ha.sync_token = t.trim().to_string(); } }
+        if let Some(n) = &i.node_name { let n: String = n.trim().chars().take(40).collect(); if !n.is_empty() { cfg.ha.node_name = n; } }
+        if cfg.ha.role == HaRole::Replica && cfg.ha.peer_url.is_empty() { return bad("a replica needs the primary's control URL"); }
+        Ok(Some(cfg.ha.role))
+    })?.unwrap();
     app.ha.lock().unwrap().ok = None;
     app.event("ha", format!("HA role is now {role:?}"));
     if role == HaRole::Replica { crate::ha::sync_once(&app).await; }
@@ -479,10 +490,10 @@ async fn put_ha(State(app): S, Json(i): Json<HaUpdate>) -> R<HaView> {
 }
 
 async fn promote(State(app): S) -> R<HaView> {
-    let mut cfg = app.snap().cfg.clone();
-    cfg.ha.role = HaRole::Primary;
-    cfg.rev = now_ms();
-    app.replace(cfg);
+    app.try_mutate(|cfg| -> Result<(), ApiErr> {
+        cfg.ha.role = HaRole::Primary;
+        Ok(())
+    })?;
     app.event("ha", "promoted to PRIMARY — this node now owns the config".into());
     Ok(Json(ha_view(&app)))
 }

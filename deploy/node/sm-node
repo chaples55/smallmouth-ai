@@ -3,10 +3,11 @@
 #   sm-node status                 what is running
 #   sm-node activate <version>     zero-downtime router swap: start the idle slot, wait for READY, drain the old one
 #   sm-node dashboard <version>    point the dashboard at a release and restart it (no API impact)
-#   sm-node rollback               activate the previously active version again
+#   sm-node rollback               activate the previously active router + dashboard version again
 set -eu
 BASE=/opt/smallmouth
 ENVF=/etc/smallmouth/router.env
+KEEP_RELEASES="${KEEP_RELEASES:-5}"
 [ -f "$ENVF" ] && { set -a; . "$ENVF"; set +a; }
 CTL="http://127.0.0.1:${CONTROL_PORT:-8002}"
 API="http://127.0.0.1:${API_PORT:-8000}"
@@ -16,22 +17,57 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 node_info() { curl -s --max-time 2 -H "Authorization: Bearer ${CONTROL_TOKEN:-}" "$CTL/api/node" 2>/dev/null || true; }
 active_slot() { cat "$BASE/active-slot" 2>/dev/null || echo none; }
 slot_version() { [ -L "$BASE/slots/$1" ] && basename "$(readlink "$BASE/slots/$1")" || echo -; }
+dash_version() { [ -L "$BASE/dashboard" ] && basename "$(readlink "$BASE/dashboard")" || echo -; }
+
+sync_units() {
+  REL="$1"
+  CHANGED=0
+  for f in "$REL"/systemd/*.service; do
+    [ -f "$f" ] || continue
+    dst="/etc/systemd/system/$(basename "$f")"
+    if ! cmp -s "$f" "$dst" 2>/dev/null; then
+      cp "$f" "$dst"
+      CHANGED=1
+    fi
+  done
+  [ "$CHANGED" = 1 ] && systemctl daemon-reload
+  return 0
+}
+
+prune_releases() {
+  [ -d "$BASE/releases" ] || return 0
+  PINNED=" $(slot_version a) $(slot_version b) $(dash_version) $(cat "$BASE/current-version" 2>/dev/null || true) $(cat "$BASE/previous-version" 2>/dev/null || true) $(cat "$BASE/previous-dashboard" 2>/dev/null || true) "
+  COUNT=0
+  # ls -1t lists newest releases first
+  for v in $(ls -1t "$BASE/releases" 2>/dev/null || true); do
+    COUNT=$((COUNT + 1))
+    [ "$COUNT" -le "$KEEP_RELEASES" ] && continue
+    case "$PINNED" in *" $v "*) continue ;; esac
+    rm -rf "$BASE/releases/$v"
+  done
+}
 
 cmd_status() {
   say "active slot : $(active_slot)  (a=$(slot_version a)  b=$(slot_version b))"
-  say "dashboard    : $( [ -L $BASE/dashboard ] && basename "$(readlink $BASE/dashboard)" || echo - )"
+  say "dashboard    : $(dash_version)"
   for s in a b; do say "router@$s    : $(systemctl is-active smallmouth-router@$s 2>/dev/null || true)"; done
   say "dashboard svc: $(systemctl is-active smallmouth-dashboard 2>/dev/null || true)"
   say "node         : $(node_info)"
   say "api health   : $(curl -s --max-time 2 "$API/health" || echo unreachable)"
 }
 
-cmd_activate() {
-  VER="${1:?usage: sm-node activate <version>}"
+activate_impl() {
+  VER="$1"
+  RECORD_PREV="${2:-1}"
   REL="$BASE/releases/$VER"
   [ -x "$REL/smallmouth-router" ] || die "release $VER not found in $BASE/releases"
   CUR=$(active_slot)
   case "$CUR" in a) NEW=b ;; b) NEW=a ;; *) NEW=a; CUR=none ;; esac
+
+  NEW_STATE=$(systemctl show -p ActiveState --value "smallmouth-router@$NEW" 2>/dev/null || true)
+  if [ "$NEW_STATE" = "deactivating" ]; then
+    die "idle slot $NEW is still draining streams from a previous deploy — wait for it to finish before deploying again"
+  fi
 
   if [ -f "${DATA_DIR:-/var/lib/smallmouth}/config.json" ]; then
     say "pre-flight: can $VER read the live config?"
@@ -40,8 +76,12 @@ cmd_activate() {
     say "fresh install (no config yet) — the router will create one on first start"
   fi
 
+  sync_units "$REL"
   OLDVER=$( [ "$CUR" = none ] && echo - || slot_version "$CUR" )
-  systemctl is-active --quiet "smallmouth-router@$NEW" && { say "stopping stale slot $NEW"; systemctl stop "smallmouth-router@$NEW"; }
+  if [ "$NEW_STATE" = "active" ] || [ "$NEW_STATE" = "activating" ]; then
+    say "stopping stale slot $NEW"
+    systemctl stop "smallmouth-router@$NEW"
+  fi
   ln -sfn "$REL" "$BASE/slots/$NEW"
   say "starting slot $NEW ($VER) next to the running slot ($CUR)…"
   if ! systemctl start "smallmouth-router@$NEW"; then
@@ -60,7 +100,9 @@ cmd_activate() {
     systemctl stop --no-block "smallmouth-router@$CUR"
   fi
   echo "$NEW" > "$BASE/active-slot"
-  [ "$OLDVER" != "-" ] && echo "$OLDVER" > "$BASE/previous-version"
+  if [ "$RECORD_PREV" = 1 ] && [ "$OLDVER" != "-" ] && [ "$OLDVER" != "$VER" ]; then
+    echo "$OLDVER" > "$BASE/previous-version"
+  fi
   echo "$VER" > "$BASE/current-version"
   ln -sfn "$REL/sm-node" /usr/local/bin/sm-node
 
@@ -69,6 +111,7 @@ cmd_activate() {
     out=$(node_info)
     if printf '%s' "$out" | grep -Eq "\"pid\":${NEWPID}(\\.0)?[,}]" && printf '%s' "$out" | grep -q '"owner":true'; then
       say "new process owns config + stats. Update to $VER complete."
+      prune_releases
       return 0
     fi
     i=$((i + 1)); sleep 0.2
@@ -76,23 +119,46 @@ cmd_activate() {
   die "new process did not take over the control port within 20 s (old process may still be draining). Check: sm-node status"
 }
 
-cmd_dashboard() {
-  VER="${1:?usage: sm-node dashboard <version>}"
+cmd_activate() {
+  VER="${1:?usage: sm-node activate <version>}"
+  activate_impl "$VER" 1
+}
+
+dashboard_impl() {
+  VER="$1"
+  RECORD_PREV="${2:-1}"
   REL="$BASE/releases/$VER"
   [ -x "$REL/smallmouth-dashboard" ] || die "release $VER has no dashboard"
+  OLD_DASH=$(dash_version)
+  sync_units "$REL"
   ln -sfn "$REL" "$BASE/dashboard"
   systemctl enable smallmouth-dashboard >/dev/null 2>&1 || true
   systemctl restart smallmouth-dashboard
   sleep 1
   systemctl is-active --quiet smallmouth-dashboard || { journalctl -u smallmouth-dashboard -n 15 --no-pager; die "dashboard failed to start"; }
+  if [ "$RECORD_PREV" = 1 ] && [ "$OLD_DASH" != "-" ] && [ "$OLD_DASH" != "$VER" ]; then
+    echo "$OLD_DASH" > "$BASE/previous-dashboard"
+  fi
   say "dashboard now runs $VER"
+}
+
+cmd_dashboard() {
+  VER="${1:?usage: sm-node dashboard <version>}"
+  dashboard_impl "$VER" 1
 }
 
 cmd_rollback() {
   P=$(cat "$BASE/previous-version" 2>/dev/null || true)
+  PD=$(cat "$BASE/previous-dashboard" 2>/dev/null || true)
   [ -n "$P" ] || die "no previous version recorded"
-  say "rolling back to $P"
-  cmd_activate "$P"
+  CURVER=$(cat "$BASE/current-version" 2>/dev/null || true)
+  [ "$P" = "$CURVER" ] && die "already running $P (refusing to toggle back to the failed release)"
+  say "rolling back router to $P"
+  activate_impl "$P" 0
+  if [ -n "$PD" ] && [ -x "$BASE/releases/$PD/smallmouth-dashboard" ] && [ "$PD" != "$(dash_version)" ]; then
+    say "rolling back dashboard to $PD"
+    dashboard_impl "$PD" 0
+  fi
 }
 
 case "${1:-status}" in

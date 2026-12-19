@@ -18,9 +18,11 @@ pct create "$CTID" "local:vztmpl/$TPL" --hostname "$HOSTNAME_PREFIX-$ROLE" --unp
   --rootfs local-lvm:2 --net0 "name=eth0,bridge=vmbr0,ip=$IP/24,gw=$GW" --nameserver "$DNS" --onboot 1 --start 1
 sleep 8
 B=$(basename "$TARBALL")
+REL=$(tar -tzf "$TARBALL" | head -n 1 | cut -d/ -f1)
+[ -n "$REL" ] || { echo "Could not read release directory from $TARBALL"; exit 1; }
 pct push "$CTID" "$TARBALL" "/tmp/$B"
 pct exec "$CTID" -- mkdir -p /opt/smallmouth/releases
 pct exec "$CTID" -- tar -xzf "/tmp/$B" -C /opt/smallmouth/releases
-REL=$(pct exec "$CTID" -- sh -c 'ls -1 /opt/smallmouth/releases | tail -1')
+pct exec "$CTID" -- rm -f "/tmp/$B"
 pct exec "$CTID" -- env ROLE="$ROLE" PEER_IP="$PEER_IP" VIP="$VIP" SELF_IP="$IP" VRRP_PRIORITY="$PRIO" HA_TOKEN="$HA_TOKEN" sh "/opt/smallmouth/releases/$REL/install-node.sh"
 echo; echo "Router API: http://$IP:8000/v1   Dashboard: http://$IP:8001/  (LAN only)"

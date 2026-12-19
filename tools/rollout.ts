@@ -7,7 +7,7 @@
 //   node tools/rollout.ts handoff  [--to <node>] [--quiet-ms 3000] [--max-wait <sec>]
 //   (every command accepts --fleet <file> instead of deploy/nodes.json)
 //
-// Transport: plink/pscp when PVE_PASSWORD is set (Windows/PuTTY), otherwise ssh/scp with your key.
+// Transport: plink/pscp when PVE_PASSWORD is set (Windows/PuTTY, passed via -pwfile), otherwise ssh/scp with your key.
 // Nodes are described in deploy/nodes.json (see nodes.example.json). Containers are reached through their PVE host (`pct exec`).
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -22,6 +22,11 @@ function die(m: string): never { console.error('ERROR: ' + m); process.exit(1); 
 
 interface NodeDef { name: string; role: 'primary' | 'replica'; pve: string; ctid: number; ip: string; hostkey?: string }
 interface Fleet { vip: string; nodes: NodeDef[] }
+
+const SAFE_LABEL = /^[A-Za-z0-9._-]+$/;
+function assertSafeLabel(label: string) {
+  if (!SAFE_LABEL.test(label)) die(`invalid release label "${label}" (allowed: A-Z, a-z, 0-9, ., _, -)`);
+}
 
 /* ───────────── args ───────────── */
 const argv = process.argv.slice(2);
@@ -44,8 +49,26 @@ function fleet(): Fleet {
 
 /* ───────────── transport ───────────── */
 const pw = process.env.PVE_PASSWORD;
+let pwFile: string | null = null;
+function getPwFile(): string {
+  if (!pwFile) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-pw-'));
+    pwFile = path.join(dir, 'pw');
+    fs.writeFileSync(pwFile, pw ?? '', { mode: 0o600 });
+    const cleanupPw = () => {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    };
+    process.on('exit', cleanupPw);
+    process.on('SIGINT', () => { cleanupPw(); process.exit(130); });
+    process.on('SIGTERM', () => { cleanupPw(); process.exit(143); });
+  }
+  return pwFile;
+}
+
 function hostArgs(n: NodeDef) {
-  return pw ? { sh: 'plink', cp: 'pscp', pre: ['-batch', ...(n.hostkey ? ['-hostkey', n.hostkey] : []), '-pw', pw] } : { sh: 'ssh', cp: 'scp', pre: ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new'] };
+  return pw
+    ? { sh: 'plink', cp: 'pscp', pre: ['-batch', ...(n.hostkey ? ['-hostkey', n.hostkey] : []), '-pwfile', getPwFile()] }
+    : { sh: 'ssh', cp: 'scp', pre: ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new'] };
 }
 /** Run a command on the PVE host. */
 function host(n: NodeDef, command: string, opts: { allowFail?: boolean } = {}): string {
@@ -63,7 +86,8 @@ function put(n: NodeDef, local: string, remote: string) {
 }
 
 /* ───────────── node queries ───────────── */
-interface Info { inflight: number; lastActivityAt: number; pid: number; owner: boolean; version: string; now: number }
+/** Mirrors crates/api-types NodeInfo plus the node's current unix-ms clock. */
+interface Info { name: string; role: 'primary' | 'replica'; version: string; startedAt: number; pid: number; draining: boolean; inflight: number; lastActivityAt: number; owner: boolean; now: number }
 function info(n: NodeDef): Info | null {
   const out = ct(n, '/usr/local/bin/sm-node info', { allowFail: true });
   const [json, now] = out.split('\n');
@@ -72,9 +96,14 @@ function info(n: NodeDef): Info | null {
 function holdsVip(n: NodeDef, vip: string) {
   return ct(n, 'ip -4 -o addr show dev eth0', { allowFail: true }).includes(vip + '/');
 }
-function vipHealth(vip: string) {
-  const r = spawnSync(process.platform === 'win32' ? 'curl.exe' : 'curl', ['-s', '-m', '3', `http://${vip}:8000/health`], { encoding: 'utf8' });
-  return r.status === 0 && r.stdout.includes('"ok"');
+async function vipHealth(vip: string): Promise<boolean> {
+  try {
+    const r = await fetch(`http://${vip}:8000/health`, { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return false;
+    return (await r.text()).includes('"ok"');
+  } catch {
+    return false;
+  }
 }
 
 async function waitQuiet(n: NodeDef, quietMs: number, maxWaitSec: number, hard: boolean): Promise<boolean> {
@@ -100,9 +129,10 @@ function pack(): string {
   const bin = path.join(targetDir, 'x86_64-unknown-linux-musl', 'release');
   for (const f of ['smallmouth-router', 'smallmouth-dashboard']) if (!fs.existsSync(path.join(bin, f))) die(`missing ${path.join(bin, f)} — build with: cargo zigbuild --release --target x86_64-unknown-linux-musl`);
   const web = path.join(root, 'web', 'dist');
-  if (!fs.existsSync(path.join(web, 'index.html'))) die('web/dist missing — run: npm run build (in web/)');
+  if (!fs.existsSync(path.join(web, 'index.html'))) die('web/dist missing — run: npm run build:web');
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
   const label = opt('label') ?? `${cargoVersion()}-${stamp}`;
+  assertSafeLabel(label);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-release-'));
   const dir = path.join(stage, label);
   fs.mkdirSync(path.join(dir, 'systemd'), { recursive: true });
@@ -118,20 +148,28 @@ function pack(): string {
   log(`packaged ${label}  →  ${out}  (${(fs.statSync(out).size / 1e6).toFixed(1)} MB)`);
   return out;
 }
-const labelOf = (tarball: string) => path.basename(tarball).replace(/^smallmouth-/, '').replace(/\.tar\.gz$/, '');
+const labelOf = (tarball: string) => {
+  const label = path.basename(tarball).replace(/^smallmouth-/, '').replace(/\.tar\.gz$/, '');
+  assertSafeLabel(label);
+  return label;
+};
 
 /* ───────────── commands ───────────── */
 function upload(n: NodeDef, tarball: string) {
   const label = labelOf(tarball);
-  const remote = `/root/smallmouth-releases/${path.basename(tarball)}`;
+  const base = path.basename(tarball);
+  assertSafeLabel(base);
+  const remote = `/root/smallmouth-releases/${base}`;
   host(n, 'mkdir -p /root/smallmouth-releases');
   put(n, tarball, remote);
-  host(n, `pct push ${n.ctid} ${remote} /tmp/${path.basename(tarball)}`);
+  host(n, `pct push ${n.ctid} ${remote} /tmp/${base}`);
   ct(n, 'mkdir -p /opt/smallmouth/releases');
-  ct(n, `tar -xzf /tmp/${path.basename(tarball)} -C /opt/smallmouth/releases`);
+  ct(n, `tar -xzf /tmp/${base} -C /opt/smallmouth/releases`);
   const d = `/opt/smallmouth/releases/${label}`;
   ct(n, `chmod +x ${d}/sm-node ${d}/smallmouth-router ${d}/smallmouth-dashboard`);
-  ct(n, `rm -f /tmp/${path.basename(tarball)}`);
+  ct(n, `rm -f /tmp/${base}`);
+  // Keep only the 5 newest tarballs on the PVE host
+  host(n, 'ls -1t /root/smallmouth-releases/smallmouth-*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f', { allowFail: true });
   return label;
 }
 
@@ -163,18 +201,18 @@ async function update() {
       }
       log(`  now running ${i.version}`);
     }
-    if (!vipHealth(f.vip)) log(`  note: VIP ${f.vip} did not answer /health just now`);
+    if (!(await vipHealth(f.vip))) log(`  note: VIP ${f.vip} did not answer /health just now`);
   }
   log('\nrollout complete.');
 }
 
-function status() {
+async function status() {
   const f = fleet();
   for (const n of f.nodes) {
     log(`\n── ${n.name} (${n.role}, ${n.ip}) ${holdsVip(n, f.vip) ? '[holds VIP ' + f.vip + ']' : ''}`);
     log(ct(n, '/usr/local/bin/sm-node status', { allowFail: true }) || '  (unreachable)');
   }
-  log(`\nVIP ${f.vip}: ${vipHealth(f.vip) ? 'healthy' : 'NOT answering'}`);
+  log(`\nVIP ${f.vip}: ${(await vipHealth(f.vip)) ? 'healthy' : 'NOT answering'}`);
 }
 
 function rollback() {
@@ -201,12 +239,12 @@ async function handoff() {
   while (Date.now() - t0 < 15000) { if (holdsVip(t, f.vip)) { moved = true; break; } await sleep(100); }
   ct(h, 'systemctl start keepalived'); // nopreempt: comes back as BACKUP
   if (!moved) die(`the VIP did not appear on ${t.name} within 15 s — check keepalived on both nodes`);
-  log(`VIP now on ${t.name} after ${Date.now() - t0} ms; VIP health: ${vipHealth(f.vip) ? 'ok' : 'NOT answering'}`);
+  log(`VIP now on ${t.name} after ${Date.now() - t0} ms; VIP health: ${(await vipHealth(f.vip)) ? 'ok' : 'NOT answering'}`);
 }
 
 switch (cmd) {
   case 'package': pack(); break;
-  case 'status': status(); break;
+  case 'status': await status(); break;
   case 'update': await update(); break;
   case 'rollback': rollback(); break;
   case 'handoff': await handoff(); break;

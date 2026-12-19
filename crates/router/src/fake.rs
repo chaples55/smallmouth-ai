@@ -154,3 +154,20 @@ pub fn fake_response(snap: &Snapshot, method: &Method, path: &str, parsed: Optio
         .unwrap();
     (r, 503)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, Snapshot};
+
+    #[test]
+    fn fake_response_only_answers_post_on_generation_paths() {
+        let snap = Snapshot::new(Config::default());
+        let (_, st_get) = fake_response(&snap, &Method::GET, "/v1/chat/completions", None);
+        assert_eq!(st_get, 503);
+        let (_, st_post) = fake_response(&snap, &Method::POST, "/v1/chat/completions", None);
+        assert_eq!(st_post, 200);
+        let (_, st_emb) = fake_response(&snap, &Method::POST, "/v1/embeddings", None);
+        assert_eq!(st_emb, 503);
+    }
+}

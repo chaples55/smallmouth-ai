@@ -282,3 +282,70 @@ impl SseProc {
         self.line(&rest, m).map(|s| s.into_bytes()).unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{mk_backend, Config, Snapshot};
+    use crate::state::App;
+    use serde_json::json;
+
+    #[test]
+    fn shape_body_strips_chat_template_kwargs_in_force_and_server_default() {
+        let mut cfg = Config::default();
+        cfg.reasoning.mode = ReasoningMode::Force;
+        cfg.reasoning.value = "high".into();
+        let b = mk_backend("A", "http://127.0.0.1:1");
+        cfg.backends.push(b.clone());
+        let dir = std::env::temp_dir().join(format!("smallmouth-xf-test-{}", crate::util::rid(4)));
+        let app = App::new(dir.clone(), cfg.clone(), "0.1.0".into());
+        let rt = app.rt(&b.id);
+        rt.st.lock().unwrap().served = Some("backend-model".into());
+
+        let snap = Snapshot::new(cfg);
+        let input = json!({
+            "model": "smaLLMouth",
+            "reasoning_effort": "low",
+            "chat_template_kwargs": { "enable_thinking": false, "keep_me": 42 },
+            "messages": []
+        });
+        let out: Value = serde_json::from_slice(&shape_body(&snap, &b, &rt, &input, true)).unwrap();
+        assert_eq!(out["model"], "backend-model");
+        assert_eq!(out["reasoning_effort"], "high");
+        assert!(out["chat_template_kwargs"].get("enable_thinking").is_none());
+        assert_eq!(out["chat_template_kwargs"]["keep_me"], 42);
+        assert_eq!(out["stream_options"]["include_usage"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sse_proc_hides_spaced_empty_choices_usage_and_tracks_first_token() {
+        let mut proc = SseProc::new(true, "smaLLMouth");
+        let mut m = Metrics::default();
+
+        // Chunk with BOTH content and timings still sets first_token_at
+        let c1 = b"data: {\"model\":\"real-m\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"timings\":{\"predicted_per_second\":80.0}}\n\n";
+        let out1 = String::from_utf8(proc.push(c1, &mut m)).unwrap();
+        assert!(out1.contains("\"model\":\"smaLLMouth\""));
+        assert!(m.first_token_at.is_some());
+        assert_eq!(m.timings.as_ref().unwrap().predicted_per_second, Some(80.0));
+
+        // Spaced `"choices": []` usage chunk must be hidden when injected
+        let c2 = b"data: {\"model\": \"real-m\", \"choices\": [], \"usage\": {\"prompt_tokens\": 10, \"completion_tokens\": 4}}\n\n";
+        let out2 = String::from_utf8(proc.push(c2, &mut m)).unwrap();
+        assert!(!out2.contains("prompt_tokens"), "injected usage chunk leaked: {out2}");
+        assert_eq!(m.pt, Some(10.0));
+        assert_eq!(m.ct, Some(4.0));
+    }
+
+    #[test]
+    fn rewrite_model_value_updates_top_level_and_nested() {
+        let mut v = json!({"type": "message_start", "message": {"model": "raw-m", "id": "m1"}});
+        assert!(rewrite_model_value(&mut v, "smaLLMouth"));
+        assert_eq!(v["message"]["model"], "smaLLMouth");
+
+        let mut v2 = json!({"model": "raw-m", "choices": []});
+        assert!(rewrite_model_value(&mut v2, "smaLLMouth"));
+        assert_eq!(v2["model"], "smaLLMouth");
+    }
+}

@@ -82,3 +82,36 @@ macro_rules! warn {
 pub fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn day_key_utc_epoch_and_leap_day() {
+        assert_eq!(day_key(0), "1970-01-01");
+        // 2024-02-29T12:00:00Z = 1709208000000 ms
+        assert_eq!(day_key(1_709_208_000_000), "2024-02-29");
+        // 2026-12-18T00:00:00Z = 1797552000000 ms
+        assert_eq!(day_key(1_797_552_000_000), "2026-12-18");
+    }
+
+    #[test]
+    fn safe_eq_and_passwords() {
+        assert!(safe_eq("secret-token", "secret-token"));
+        assert!(!safe_eq("secret-token", "secret-tokeN"));
+        assert!(!safe_eq("short", "much-longer"));
+
+        let h1 = hash_password("hunter2-password");
+        let h2 = hash_password("hunter2-password");
+        assert!(h1.starts_with("$argon2id$"));
+        assert_ne!(h1, h2, "each Argon2id hash must use a unique random salt");
+        assert!(verify_password("hunter2-password", &h1));
+        assert!(!verify_password("wrong-password", &h1));
+
+        // Legacy SHA-256 hex compatibility
+        let legacy = sha("legacy-pw");
+        assert!(verify_password("legacy-pw", &legacy));
+        assert!(!verify_password("nope", &legacy));
+    }
+}

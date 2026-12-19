@@ -293,3 +293,41 @@ pub fn control_token(dir: &Path) -> String {
     crate::info!("Generated control token at {}", f.display());
     t
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn norm_url_handles_schemes_and_v1_suffix() {
+        assert_eq!(norm_url("10.0.0.10:8080").unwrap(), "http://10.0.0.10:8080");
+        assert_eq!(norm_url("http://10.0.0.10:8080/v1/").unwrap(), "http://10.0.0.10:8080");
+        assert_eq!(norm_url("https://llm.example.com/api/v1").unwrap(), "https://llm.example.com/api");
+        assert!(norm_url("   ").is_err());
+    }
+
+    #[test]
+    fn default_config_has_no_personal_backends() {
+        let cfg = Config::default();
+        assert!(cfg.backends.is_empty());
+        assert_eq!(cfg.public_model_name, "smaLLMouth");
+    }
+
+    #[test]
+    fn write_atomic_preserves_existing_file_on_serialize_error() {
+        struct Failing;
+        impl Serialize for Failing {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("boom"))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("smallmouth-cfg-test-{}", rid(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("test.json");
+        write_atomic(&p, &json!({"ok": true})).unwrap();
+        assert!(write_atomic(&p, &Failing).is_err());
+        let after = std::fs::read_to_string(&p).unwrap();
+        assert!(after.contains("\"ok\": true"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

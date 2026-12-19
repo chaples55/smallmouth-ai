@@ -251,3 +251,66 @@ pub async fn flush_owner_async(stats: &Arc<Mutex<Stats>>, dir: PathBuf) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::rid;
+
+    fn sample_rec(id: &str, ts: i64) -> RequestRec {
+        RequestRec {
+            id: id.into(),
+            ts,
+            user_id: "u_1".into(),
+            user_name: "alice".into(),
+            backend_id: Some("b_1".into()),
+            backend_name: Some("gpu-a".into()),
+            path: "/v1/chat/completions".into(),
+            stream: false,
+            status: 200,
+            ttfb_ms: Some(12),
+            total_ms: Some(50),
+            pt: Some(10),
+            ct: Some(5),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dirty_flag_skips_idle_flushes_and_late_preserves_recent() {
+        let dir = std::env::temp_dir().join(format!("smallmouth-stats-test-{}", rid(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = now_ms();
+
+        let mut owner = Stats::default();
+        assert!(owner.prepare_flush(vec![]).is_none(), "idle stats should not flush");
+
+        owner.record(sample_rec("r1", now - 1000));
+        owner.flush_owner(&dir);
+        assert!(owner.prepare_flush(vec![]).is_none(), "clean after flush");
+
+        // Simulate draining predecessor writing late stats (daily + recent)
+        let mut draining = Stats::default();
+        draining.record(sample_rec("r2", now));
+        draining.flush_late(&dir);
+
+        // Owner absorbs late file including recent record r2
+        owner.flush_owner(&dir);
+        let reloaded = Stats::load(&dir);
+        assert_eq!(reloaded.recent.len(), 2);
+        assert!(reloaded.recent.iter().any(|r| r.id == "r2"));
+        let day = day_key(now);
+        assert_eq!(reloaded.daily[&day].backend["b_1"].req, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_daily_buckets_are_pruned() {
+        let mut s = Stats::default();
+        s.daily.insert("2020-01-01".into(), DayStats::default());
+        s.dirty = true;
+        let snap = s.prepare_flush(vec![]).unwrap();
+        assert!(!snap.daily.contains_key("2020-01-01"));
+    }
+}

@@ -125,13 +125,13 @@ export async function startRouter(o: { api: number; ctl: number; dir?: string; e
   return { dir, api, ctl: `http://127.0.0.1:${o.ctl}`, proc, env };
 }
 
-export async function startDashboard(o: { port: number; ctl: number; web?: string }): Promise<{ url: string; proc: Proc }> {
+export async function startDashboard(o: { port: number; ctl: number; web?: string }): Promise<{ url: string; web: string; proc: Proc }> {
   const web = o.web ?? fs.mkdtempSync(path.join(os.tmpdir(), 'smallmouth-web-'));
   if (!fs.existsSync(path.join(web, 'index.html'))) fs.writeFileSync(path.join(web, 'index.html'), '<!doctype html><title>test ui</title>');
   const proc = run(DASH_BIN, { DASH_PORT: String(o.port), DASH_HOST: '127.0.0.1', ROUTER_CONTROL: `http://127.0.0.1:${o.ctl}`, CONTROL_TOKEN: TOKEN, WEB_DIR: web }, 'dashboard');
   const url = `http://127.0.0.1:${o.port}`;
   if (!(await waitFor(async () => (await fetch(url + '/')).ok, 8000, 50))) throw new Error('dashboard did not start');
-  return { url, proc };
+  return { url, web, proc };
 }
 
 export function firstRun(dir: string) {

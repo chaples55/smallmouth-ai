@@ -20,6 +20,12 @@ const remove = guard(async (b: BackendStateView) => {
   await refresh();
 });
 
+const probeNow = guard(async (b: BackendStateView) => {
+  const res = await ctrl.probeBackend(b.id);
+  await refresh();
+  toast(`${b.name}: ${res.ready ? 'ready' : res.reason || res.status}`);
+});
+
 function Editor(props: { b?: BackendStateView }) {
   const b = props.b;
   const [name, setName] = createSignal(b?.name ?? '');
@@ -81,6 +87,7 @@ export default function Servers() {
                   <td class="mono">{b.served ?? '–'}</td>
                   <td><input type="checkbox" checked={b.enabled} disabled={isReplica()} onChange={(e) => patch(b.id, { enabled: e.currentTarget.checked })} /></td>
                   <td>
+                    <button class="btn sm" disabled={isReplica()} onClick={() => probeNow(b)}>Probe</button>{' '}
                     <button class="btn sm" disabled={isReplica()} onClick={() => openModal(() => <Editor b={b} />)}>Edit</button>{' '}
                     <button class="btn sm dng" disabled={isReplica()} onClick={() => remove(b)}>Remove</button>
                   </td>

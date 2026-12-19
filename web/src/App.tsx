@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from 'solid-js';
-import { authed, closeModal, ctrl, modalView, refresh, setAuthed, startPolling, state, stopPolling, toasts } from './lib';
+import { authed, closeModal, ctrl, modalView, pollError, refresh, setAuthed, startPolling, state, stopPolling, toasts } from './lib';
 import Login from './tabs/Login';
 import Overview from './tabs/Overview';
 import Requests from './tabs/Requests';
@@ -17,6 +17,9 @@ export default function App() {
   const pick = (t: Tab) => { setTab(t); localStorage.setItem('tab', t); };
 
   onMount(async () => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && modalView()) closeModal(); };
+    window.addEventListener('keydown', onKey);
+    onCleanup(() => window.removeEventListener('keydown', onKey));
     try { await ctrl.session(); setAuthed(true); startPolling(); } catch { setAuthed(false); }
   });
   onCleanup(stopPolling);
@@ -52,7 +55,10 @@ export default function App() {
             <button class="btn sm" onClick={logout}>Sign out</button>
           </header>
           <main>
-            <Show when={state()} fallback={<p class="mut">Loading…</p>}>
+            <Show when={pollError()}>
+              {(err) => <div class="warnbar">Connection issue: {err()} — retrying automatically…</div>}
+            </Show>
+            <Show when={state()} fallback={<p class="mut">{pollError() ? 'Waiting for router…' : 'Loading…'}</p>}>
               <Switch>
                 <Match when={tab() === 'overview'}><Overview /></Match>
                 <Match when={tab() === 'requests'}><Requests /></Match>

@@ -29,6 +29,7 @@ export class ApiFailure extends Error {
 
 export const [authed, setAuthed] = createSignal<boolean | null>(null); // null while checking
 export const [state, setState] = createSignal<StateView | null>(null);
+export const [pollError, setPollError] = createSignal<string | null>(null);
 /** Bumps on every successful poll; tabs key their own fetches on it. */
 export const [tick, setTick] = createSignal(0);
 
@@ -89,22 +90,83 @@ export const [modalView, setModalView] = createSignal<(() => import('solid-js').
 export const openModal = (view: () => import('solid-js').JSX.Element) => setModalView(() => view);
 export const closeModal = () => setModalView(null);
 
-/* polling */
-let timer: ReturnType<typeof setInterval> | undefined;
+/* polling (non-overlapping, pauses when tab is hidden) */
+let timer: ReturnType<typeof setTimeout> | undefined;
+let polling = false;
+let inFlight = false;
+
 export async function refresh() {
+  if (inFlight) return;
+  inFlight = true;
   try {
     setState(await ctrl.state());
+    setPollError(null);
     setTick((t) => t + 1);
-  } catch { /* 401 handled in api(); network errors keep the last state */ }
+  } catch (e) {
+    if (!(e instanceof ApiFailure && e.status === 401)) {
+      setPollError((e as Error).message || 'Unable to reach router');
+    }
+  } finally {
+    inFlight = false;
+  }
 }
+
+function scheduleNext() {
+  if (!polling || document.hidden) return;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(async () => {
+    timer = undefined;
+    if (!polling || document.hidden) return;
+    await refresh();
+    scheduleNext();
+  }, 2000);
+}
+
+function onVisibility() {
+  if (!polling) return;
+  if (document.hidden) {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+  } else {
+    void refresh().then(scheduleNext);
+  }
+}
+
 export function startPolling() {
   stopPolling();
-  void refresh();
-  timer = setInterval(refresh, 2000);
+  polling = true;
+  document.addEventListener('visibilitychange', onVisibility);
+  void refresh().then(scheduleNext);
 }
+
 export function stopPolling() {
-  if (timer) clearInterval(timer);
+  polling = false;
+  document.removeEventListener('visibilitychange', onVisibility);
+  if (timer) clearTimeout(timer);
   timer = undefined;
+}
+
+/** Copy text even on plain LAN HTTP where navigator.clipboard is unavailable. */
+export async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall through */ }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 /* formatting */
@@ -112,7 +174,8 @@ export const fmt = (n: number | null | undefined) => (n == null ? '–' : Number
 export const ms = (n: number | null | undefined) => (n == null ? '–' : n < 1000 ? Math.round(n) + ' ms' : (n / 1000).toFixed(n < 10000 ? 2 : 1) + ' s');
 export const ago = (t: number | null | undefined) => {
   if (!t) return '–';
-  const s = Math.round((Date.now() - t) / 1000);
+  const ref = state()?.now ?? Date.now();
+  const s = Math.max(0, Math.round((ref - t) / 1000));
   return s < 60 ? s + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : s < 86400 ? Math.floor(s / 3600) + 'h ago' : Math.floor(s / 86400) + 'd ago';
 };
 export const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });

@@ -1,15 +1,19 @@
 import { For, Show, createResource, createSignal } from 'solid-js';
 import type { UserView } from '../generated/UserView';
-import { closeModal, ctrl, fmt, guard, isReplica, openModal, refresh, state, tick, toast } from '../lib';
+import { closeModal, copyText, ctrl, fmt, guard, isReplica, openModal, refresh, state, tick, toast } from '../lib';
 
 function KeyShown(props: { title: string; keyText: string }) {
+  const copy = async () => {
+    const ok = await copyText(props.keyText);
+    toast(ok ? 'Copied' : 'Clipboard unavailable — select the key and press Ctrl+C', !ok);
+  };
   return (
     <>
       <h3>{props.title}</h3>
       <p class="mut">Copy this key now — it is only shown once.</p>
       <div class="key mono">{props.keyText}</div>
       <div class="row" style={{ 'margin-top': '14px' }}>
-        <button class="btn pri" onClick={() => navigator.clipboard.writeText(props.keyText).then(() => toast('Copied'))}>Copy</button>
+        <button class="btn pri" onClick={copy}>Copy</button>
         <button class="btn" onClick={closeModal}>Done</button>
       </div>
     </>
@@ -35,7 +39,12 @@ function AddUser() {
 
 function Priority(props: { u: UserView }) {
   const all = state()!.backends;
-  const start = props.u.priority ? props.u.priority.map((id) => all.find((b) => b.id === id)).filter((b): b is NonNullable<typeof b> => !!b) : all.slice();
+  const start = props.u.priority
+    ? [
+        ...props.u.priority.map((id) => all.find((b) => b.id === id)).filter((b): b is NonNullable<typeof b> => !!b),
+        ...all.filter((b) => !props.u.priority!.includes(b.id)),
+      ]
+    : all.slice();
   const [order, setOrder] = createSignal(start);
   const [inc, setInc] = createSignal(new Set(props.u.priority ?? all.map((b) => b.id)));
   const [custom, setCustom] = createSignal(!!props.u.priority);
@@ -75,9 +84,8 @@ function Priority(props: { u: UserView }) {
 }
 
 export default function Users() {
-  const [users] = createResource(tick, () => ctrl.listUsers());
   const [usage] = createResource(tick, () => ctrl.usage(0));
-  const rows = () => users.latest ?? [];
+  const rows = () => state()!.users;
   const byId = () => Object.fromEntries((usage.latest?.users ?? []).map((u) => [u.id, u]));
   const ro = isReplica;
 
@@ -110,10 +118,7 @@ export default function Users() {
           <tbody>
             <For each={rows()}>
               {(u) => {
-                const target = () => {
-                  const su = state()!.users.find((x) => x.id === u.id);
-                  return state()!.backends.find((b) => b.id === su?.primary);
-                };
+                const target = () => state()!.backends.find((b) => b.id === u.primary);
                 return (
                   <tr>
                     <td>{u.name}</td>

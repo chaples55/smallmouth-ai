@@ -3,7 +3,6 @@ import { ago, clock, fmt, ms, state, stateCls, stateTxt } from '../lib';
 
 export default function Overview() {
   const s = () => state()!;
-  const today = () => s().backends.reduce((a, b) => a + b.today.req, 0);
   const primary = () => s().backends.find((b) => b.id === s().primary);
   return (
     <>
@@ -11,7 +10,7 @@ export default function Overview() {
         <div class="tile"><div class="l">Servers online</div><div class={'v ' + (s().online ? 'ok' : 'bad')}>{s().online} / {s().total}</div></div>
         <div class="tile"><div class="l">Current primary</div><div class="v" style={{ 'font-size': '20px' }}>{primary()?.name ?? '— none —'}</div></div>
         <div class="tile"><div class="l">In flight</div><div class="v">{s().inflight}</div></div>
-        <div class="tile"><div class="l">Requests today</div><div class="v">{fmt(today())}</div></div>
+        <div class="tile"><div class="l">Requests today</div><div class="v">{fmt(s().todayRequests)}</div></div>
       </div>
       <div class="panel">
         <h2>Servers (priority order)</h2>

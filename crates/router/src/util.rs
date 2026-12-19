@@ -1,3 +1,5 @@
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,6 +10,29 @@ pub fn now_ms() -> i64 {
 
 pub fn sha(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+/// Hash a human-chosen admin password with Argon2id (unique 128-bit random salt).
+pub fn hash_password(pw: &str) -> String {
+    let mut salt_bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes).expect("argon2 salt");
+    Argon2::default()
+        .hash_password(pw.as_bytes(), &salt)
+        .expect("argon2 hash")
+        .to_string()
+}
+
+/// Verify an admin password against an Argon2id PHC string (or legacy unsalted SHA-256 hex).
+pub fn verify_password(pw: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2") {
+        PasswordHash::new(stored)
+            .ok()
+            .map(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
+            .unwrap_or(false)
+    } else {
+        safe_eq(&sha(pw), stored)
+    }
 }
 
 /// `n` random bytes as hex.

@@ -11,6 +11,7 @@ name = "smallmouth-dashboard"
 path = "src/main.rs"
 
 [dependencies]
+api-types = { path = "../api-types" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -264,7 +264,7 @@ pub fn load_or_init(dir: &Path) -> Config {
         key = k;
     }
     let pw = rid(8);
-    c.admin_password_hash = Some(sha(&pw));
+    c.admin_password_hash = Some(hash_password(&pw));
     c.rev = if replica { 0 } else { now_ms() };
     let txt = format!("FIRST RUN CREDENTIALS (delete this file once stored)\nadmin password: {pw}\nowner API key:  {key}\nHA sync token:  {}\n", c.ha.sync_token);
     let f = dir.join("first-run.txt");

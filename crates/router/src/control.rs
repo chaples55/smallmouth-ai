@@ -59,7 +59,7 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
     }
     let snap = app.snap();
     let is_write = req.method() != axum::http::Method::GET;
-    if snap.cfg.ha.role == HaRole::Replica && is_write && !p.starts_with("/api/ha") && p != "/api/auth/verify" {
+    if snap.cfg.ha.role == HaRole::Replica && is_write && !p.starts_with("/api/ha") && !p.starts_with("/api/auth/") {
         return ApiErr(409, "this node is a read-only replica — edit on the primary, or Promote this node in Settings → High availability".into()).into_response();
     }
     next.run(req).await
@@ -83,6 +83,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/ha", get(get_ha).put(put_ha))
         .route("/api/ha/promote", post(promote))
         .route("/api/auth/verify", post(verify))
+        .route("/api/auth/epoch", get(auth_epoch_ep))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -96,9 +97,19 @@ fn admin_ok(app: &App, pw: &str) -> bool {
         }
     }
     match &app.snap().cfg.admin_password_hash {
-        Some(h) => safe_eq(&sha(pw), h),
+        Some(h) => verify_password(pw, h),
         None => false,
     }
+}
+
+/// Short opaque fingerprint of the active admin credential so password changes invalidate dashboard sessions.
+fn auth_epoch(app: &App) -> String {
+    let material = std::env::var("ADMIN_PASSWORD")
+        .ok()
+        .filter(|e| !e.is_empty())
+        .map(|e| format!("env:{e}"))
+        .unwrap_or_else(|| app.snap().cfg.admin_password_hash.clone().unwrap_or_default());
+    sha(&format!("smallmouth-auth-epoch|{material}"))[..16].to_string()
 }
 
 fn finish(s: UsageStat) -> UsageRow {
@@ -267,7 +278,7 @@ async fn put_config(State(app): S, Json(b): Json<ConfigUpdate>) -> R<Value> {
         if let Some(pw) = &b.new_admin_password {
             if !pw.is_empty() {
                 if pw.chars().count() < 8 { return bad("password must be at least 8 characters"); }
-                c.admin_password_hash = Some(sha(pw));
+                c.admin_password_hash = Some(hash_password(pw));
             }
         }
         Ok(())
@@ -507,5 +518,13 @@ async fn promote(State(app): S) -> R<HaView> {
 }
 
 async fn verify(State(app): S, Json(i): Json<LoginInput>) -> R<Value> {
-    if admin_ok(&app, &i.password) { Ok(ok()) } else { Err(ApiErr(401, "wrong password".into())) }
+    if admin_ok(&app, &i.password) {
+        Ok(Json(json!({"ok": true, "epoch": auth_epoch(&app)})))
+    } else {
+        Err(ApiErr(401, "wrong password".into()))
+    }
+}
+
+async fn auth_epoch_ep(State(app): S) -> Json<Value> {
+    Json(json!({"epoch": auth_epoch(&app)}))
 }

@@ -1,8 +1,6 @@
 import { For, Show, createResource, createSignal } from 'solid-js';
-import type { UsageView } from '../generated/UsageView';
-import type { UserCreated } from '../generated/UserCreated';
 import type { UserView } from '../generated/UserView';
-import { api, closeModal, fmt, guard, isReplica, openModal, refresh, state, tick, toast } from '../lib';
+import { closeModal, ctrl, fmt, guard, isReplica, openModal, refresh, state, tick, toast } from '../lib';
 
 function KeyShown(props: { title: string; keyText: string }) {
   return (
@@ -21,7 +19,7 @@ function KeyShown(props: { title: string; keyText: string }) {
 function AddUser() {
   const [name, setName] = createSignal('');
   const create = guard(async () => {
-    const r = await api<UserCreated>('POST', '/api/users', { name: name(), priority: null });
+    const r = await ctrl.addUser({ name: name() });
     await refresh();
     openModal(() => <KeyShown title={'Key for ' + r.user.name} keyText={r.key} />);
   });
@@ -44,7 +42,7 @@ function Priority(props: { u: UserView }) {
   const swap = (i: number, d: number) => setOrder((o) => { const n = o.slice(); [n[i], n[i + d]] = [n[i + d], n[i]]; return n; });
   const toggle = (id: string, on: boolean) => setInc((s) => { const n = new Set(s); if (on) n.add(id); else n.delete(id); return n; });
   const save = guard(async () => {
-    await api('PUT', '/api/users/' + props.u.id, { priority: custom() ? order().filter((b) => inc().has(b.id)).map((b) => b.id) : null });
+    await ctrl.editUser(props.u.id, { priority: custom() ? order().filter((b) => inc().has(b.id)).map((b) => b.id) : null });
     closeModal();
     toast('Saved');
     await refresh();
@@ -77,27 +75,27 @@ function Priority(props: { u: UserView }) {
 }
 
 export default function Users() {
-  const [users] = createResource(tick, () => api<UserView[]>('GET', '/api/users'));
-  const [usage] = createResource(tick, () => api<UsageView>('GET', '/api/usage?days=0'));
+  const [users] = createResource(tick, () => ctrl.listUsers());
+  const [usage] = createResource(tick, () => ctrl.usage(0));
   const rows = () => users.latest ?? [];
   const byId = () => Object.fromEntries((usage.latest?.users ?? []).map((u) => [u.id, u]));
   const ro = isReplica;
 
-  const enable = guard(async (u: UserView, on: boolean) => { await api('PUT', '/api/users/' + u.id, { enabled: on }); await refresh(); });
+  const enable = guard(async (u: UserView, on: boolean) => { await ctrl.editUser(u.id, { enabled: on }); await refresh(); });
   const rename = guard(async (u: UserView) => {
     const n = prompt('New name', u.name);
     if (!n) return;
-    await api('PUT', '/api/users/' + u.id, { name: n });
+    await ctrl.editUser(u.id, { name: n });
     await refresh();
   });
   const regen = guard(async (u: UserView) => {
     if (!confirm(`Generate a new key for ${u.name}? The old key stops working immediately.`)) return;
-    const r = await api<UserCreated>('POST', '/api/users/' + u.id + '/regenerate');
+    const r = await ctrl.regenUser(u.id);
     openModal(() => <KeyShown title={'New key for ' + u.name} keyText={r.key} />);
   });
   const del = guard(async (u: UserView) => {
     if (!confirm(`Delete user ${u.name}? Their key stops working.`)) return;
-    await api('DELETE', '/api/users/' + u.id);
+    await ctrl.delUser(u.id);
     await refresh();
   });
 

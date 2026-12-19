@@ -207,7 +207,7 @@ impl App {
     pub fn event(&self, kind: &str, msg: String) {
         crate::info!("[{kind}] {msg}");
         let mut e = self.events.lock().unwrap();
-        e.push_back(EventRec { ts: now_ms() as f64, kind: kind.into(), msg });
+        e.push_back(EventRec { ts: now_ms(), kind: kind.into(), msg });
         if e.len() > 200 { e.pop_front(); }
     }
 

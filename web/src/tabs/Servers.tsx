@@ -1,22 +1,22 @@
 import { For, Show, createSignal } from 'solid-js';
 import type { BackendInput } from '../generated/BackendInput';
 import type { BackendStateView } from '../generated/BackendStateView';
-import { api, closeModal, guard, isReplica, openModal, refresh, state, stateTxt, toast } from '../lib';
+import { closeModal, ctrl, guard, isReplica, openModal, refresh, state, stateTxt, toast } from '../lib';
 
-const patch = guard(async (id: string, body: Partial<BackendInput>) => { await api('PUT', '/api/backends/' + id, body); await refresh(); });
+const patch = guard(async (id: string, body: BackendInput) => { await ctrl.editBackend(id, body); await refresh(); });
 
 const move = guard(async (id: string, d: number) => {
   const ids = state()!.backends.map((b) => b.id);
   const i = ids.indexOf(id), j = i + d;
   if (j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
-  await api('PUT', '/api/backends/order', { ids });
+  await ctrl.orderBackends({ ids });
   await refresh();
 });
 
 const remove = guard(async (b: BackendStateView) => {
   if (!confirm(`Remove ${b.name} (${b.url})?`)) return;
-  await api('DELETE', '/api/backends/' + b.id);
+  await ctrl.delBackend(b.id);
   await refresh();
 });
 
@@ -30,10 +30,11 @@ function Editor(props: { b?: BackendStateView }) {
   const [hp, setHp] = createSignal(b?.healthPath ?? '');
   const [deep, setDeep] = createSignal(b?.deepProbe ?? false);
   const save = guard(async () => {
-    const body: BackendInput = { name: name(), url: url(), extraBody: extra(), healthPath: hp(), deepProbe: deep(), apiKey: null, enabled: null };
+    const body: BackendInput = { name: name(), url: url(), extraBody: extra(), healthPath: hp(), deepProbe: deep() };
     if (key()) body.apiKey = key();
     if (clear()) body.apiKey = '';
-    await api(b ? 'PUT' : 'POST', b ? '/api/backends/' + b.id : '/api/backends', body);
+    if (b) await ctrl.editBackend(b.id, body);
+    else await ctrl.addBackend(body);
     closeModal();
     await refresh();
     toast('Saved');

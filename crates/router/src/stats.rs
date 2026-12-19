@@ -68,7 +68,7 @@ fn merge_recent(target: &mut VecDeque<RequestRec>, extra: impl IntoIterator<Item
             all.push(r);
         }
     }
-    all.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
+    all.sort_by_key(|r| r.ts);
     let skip = all.len().saturating_sub(RECENT_MAX);
     *target = all.into_iter().skip(skip).collect();
 }
@@ -104,16 +104,16 @@ fn read_late_files(dir: &Path) -> Vec<(PathBuf, LateStats)> {
 
 impl Stats {
     pub fn record(&mut self, rec: RequestRec) {
-        let mut one = UsageStat { req: 1.0, ..Default::default() };
-        if rec.error.is_some() || rec.status >= 400.0 { one.err = 1.0; }
-        if rec.fake == Some(true) { one.fake = 1.0; }
-        one.pt = rec.pt.unwrap_or(0.0);
-        one.ct = rec.ct.unwrap_or(0.0);
+        let mut one = UsageStat { req: 1, ..Default::default() };
+        if rec.error.is_some() || rec.status >= 400 { one.err = 1; }
+        if rec.fake == Some(true) { one.fake = 1; }
+        one.pt = rec.pt.unwrap_or(0);
+        one.ct = rec.ct.unwrap_or(0);
         if let (Some(g), Some(ct)) = (rec.gen_ms, rec.ct) {
-            if ct > 1.0 { one.gen_tok = ct - 1.0; one.gen_ms = g; }
+            if ct > 1 { one.gen_tok = (ct - 1) as f64; one.gen_ms = g; }
         }
-        if let Some(t) = rec.ttfb_ms { one.ttfb_ms = t; one.ttfb_n = 1.0; }
-        let day = day_key(rec.ts as i64);
+        if let Some(t) = rec.ttfb_ms.filter(|&t| t >= 0) { one.ttfb_ms = t as u64; one.ttfb_n = 1; }
+        let day = day_key(rec.ts);
         let bid = rec.backend_id.clone().unwrap_or_else(|| "_none".into());
         let uid = if rec.user_id.is_empty() { "_anon".to_string() } else { rec.user_id.clone() };
         for map in [&mut self.daily, &mut self.delta] {

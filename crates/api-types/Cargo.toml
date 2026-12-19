@@ -9,4 +9,4 @@ description = "Control-API contract between the router and the dashboard. Types 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-ts-rs = "10"
+ts-rs = { version = "10", features = ["no-serde-warnings"] }

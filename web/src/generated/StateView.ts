@@ -5,4 +5,8 @@ import type { HaBrief } from "./HaBrief";
 import type { NodeInfo } from "./NodeInfo";
 import type { UserStateView } from "./UserStateView";
 
-export type StateView = { now: number, primary: string | null, publicModelName: string, ha: HaBrief, node: NodeInfo, online: number, total: number, inflight: number, backends: Array<BackendStateView>, events: Array<EventRec>, users: Array<UserStateView>, };
+export type StateView = { now: number, primary: string | null, publicModelName: string, ha: HaBrief, node: NodeInfo, online: number, total: number, inflight: number, 
+/**
+ * Total requests handled today (including fallback replies and removed backends).
+ */
+todayRequests: number, backends: Array<BackendStateView>, events: Array<EventRec>, users: Array<UserStateView>, };

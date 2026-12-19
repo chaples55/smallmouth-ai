@@ -62,14 +62,14 @@ impl Drop for InflightGuard {
 fn record(app: &App, r: &Req, backend: Option<&Backend>, status: u16, ttfb: Option<i64>, m: Option<&Metrics>, fake: bool, error: Option<String>) {
     let total = now_ms() - r.start;
     let mut rec = RequestRec {
-        id: r.id.clone(), ts: r.start as f64, user_id: r.user.id.clone(), user_name: r.user.name.clone(),
+        id: r.id.clone(), ts: r.start, user_id: r.user.id.clone(), user_name: r.user.name.clone(),
         backend_id: backend.map(|b| b.id.clone()), backend_name: backend.map(|b| b.name.clone()),
-        path: r.path.clone(), stream: r.stream, status: status as f64, ttfb_ms: ttfb.map(|x| x as f64), total_ms: Some(total as f64),
+        path: r.path.clone(), stream: r.stream, status, ttfb_ms: ttfb, total_ms: Some(total),
         fake: if fake { Some(true) } else { None }, error, ..Default::default()
     };
     if let Some(m) = m {
-        rec.pt = m.pt;
-        rec.ct = m.ct;
+        rec.pt = m.pt.filter(|&v| v >= 0.0).map(|v| v.round() as u64);
+        rec.ct = m.ct.filter(|&v| v >= 0.0).map(|v| v.round() as u64);
         let mut gen_ms = m.timings.as_ref().and_then(|t| t.predicted_ms);
         if gen_ms.is_none() {
             gen_ms = match m.first_token_at {

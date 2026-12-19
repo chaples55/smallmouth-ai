@@ -6,9 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-/// JSON numbers (timestamps in ms, counters). Plain `number` on the TypeScript side.
-pub type Num = f64;
-
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
@@ -43,7 +40,8 @@ pub enum HaRole {
 #[ts(export)]
 pub struct RequestRec {
     pub id: String,
-    pub ts: Num,
+    #[ts(type = "number")]
+    pub ts: i64,
     pub user_id: String,
     pub user_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,26 +52,28 @@ pub struct RequestRec {
     pub backend_name: Option<String>,
     pub path: String,
     pub stream: bool,
-    pub status: Num,
+    pub status: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub ttfb_ms: Option<Num>,
+    #[ts(optional, type = "number")]
+    pub ttfb_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub total_ms: Option<Num>,
+    #[ts(optional, type = "number")]
+    pub total_ms: Option<i64>,
     #[serde(default)]
-    pub pt: Option<Num>,
+    #[ts(type = "number | null")]
+    pub pt: Option<u64>,
     #[serde(default)]
-    pub ct: Option<Num>,
+    #[ts(type = "number | null")]
+    pub ct: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub tps: Option<Num>,
+    pub tps: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub ptps: Option<Num>,
+    pub ptps: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub gen_ms: Option<Num>,
+    pub gen_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub fake: Option<bool>,
@@ -87,15 +87,22 @@ pub struct RequestRec {
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct UsageStat {
-    pub req: Num,
-    pub err: Num,
-    pub fake: Num,
-    pub pt: Num,
-    pub ct: Num,
-    pub gen_tok: Num,
-    pub gen_ms: Num,
-    pub ttfb_ms: Num,
-    pub ttfb_n: Num,
+    #[ts(type = "number")]
+    pub req: u64,
+    #[ts(type = "number")]
+    pub err: u64,
+    #[ts(type = "number")]
+    pub fake: u64,
+    #[ts(type = "number")]
+    pub pt: u64,
+    #[ts(type = "number")]
+    pub ct: u64,
+    pub gen_tok: f64,
+    pub gen_ms: f64,
+    #[ts(type = "number")]
+    pub ttfb_ms: u64,
+    #[ts(type = "number")]
+    pub ttfb_n: u64,
 }
 
 /// Counters plus derived averages.
@@ -105,8 +112,9 @@ pub struct UsageStat {
 pub struct UsageRow {
     #[serde(flatten)]
     pub stat: UsageStat,
-    pub tps: Option<Num>,
-    pub ttfb: Option<Num>,
+    pub tps: Option<f64>,
+    #[ts(type = "number | null")]
+    pub ttfb: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -127,10 +135,14 @@ pub struct BackendView {
     pub reason: String,
     pub models: Vec<String>,
     pub served: Option<String>,
-    pub inflight: Num,
-    pub last_probe_at: Num,
-    pub last_change: Num,
-    pub probe_ms: Option<Num>,
+    #[ts(type = "number")]
+    pub inflight: i64,
+    #[ts(type = "number")]
+    pub last_probe_at: i64,
+    #[ts(type = "number")]
+    pub last_change: i64,
+    #[ts(type = "number | null")]
+    pub probe_ms: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -151,7 +163,8 @@ pub struct UserView {
     pub key_hint: String,
     pub enabled: bool,
     pub priority: Option<Vec<String>>,
-    pub created_at: Num,
+    #[ts(type = "number")]
+    pub created_at: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -166,7 +179,8 @@ pub struct UserStateView {
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
 #[ts(export)]
 pub struct EventRec {
-    pub ts: Num,
+    #[ts(type = "number")]
+    pub ts: i64,
     #[serde(rename = "type")]
     #[ts(rename = "type")]
     pub kind: String,
@@ -181,14 +195,15 @@ pub struct NodeInfo {
     pub name: String,
     pub role: HaRole,
     pub version: String,
-    pub started_at: Num,
-    pub pid: Num,
+    #[ts(type = "number")]
+    pub started_at: i64,
+    pub pid: u32,
     pub draining: bool,
     /// Requests currently being handled (health checks excluded).
-    pub inflight: Num,
-    /// Open client connections on the API port.
-    pub connections: Num,
-    pub last_activity_at: Num,
+    #[ts(type = "number")]
+    pub inflight: i64,
+    #[ts(type = "number")]
+    pub last_activity_at: i64,
     /// True when this process owns the control port (i.e. is the live instance, not a draining one).
     pub owner: bool,
 }
@@ -201,21 +216,27 @@ pub struct HaBrief {
     pub node_name: String,
     pub peer_url: String,
     pub sync_ok: Option<bool>,
-    pub last_sync_at: Num,
+    #[ts(type = "number")]
+    pub last_sync_at: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct StateView {
-    pub now: Num,
+    #[ts(type = "number")]
+    pub now: i64,
     pub primary: Option<String>,
     pub public_model_name: String,
     pub ha: HaBrief,
     pub node: NodeInfo,
-    pub online: Num,
-    pub total: Num,
-    pub inflight: Num,
+    pub online: u32,
+    pub total: u32,
+    #[ts(type = "number")]
+    pub inflight: i64,
+    /// Total requests handled today (including fallback replies and removed backends).
+    #[ts(type = "number")]
+    pub today_requests: u64,
     pub backends: Vec<BackendStateView>,
     pub events: Vec<EventRec>,
     pub users: Vec<UserStateView>,
@@ -235,9 +256,12 @@ pub struct NamedUsage {
 #[ts(export)]
 pub struct DailyTotal {
     pub day: String,
-    pub req: Num,
-    pub pt: Num,
-    pub ct: Num,
+    #[ts(type = "number")]
+    pub req: u64,
+    #[ts(type = "number")]
+    pub pt: u64,
+    #[ts(type = "number")]
+    pub ct: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -252,11 +276,15 @@ pub struct UsageView {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct ProbeSettings {
-    pub interval_ms: Num,
-    pub timeout_ms: Num,
-    pub fail_threshold: Num,
-    pub busy_grace_ms: Num,
-    pub deep_interval_ms: Num,
+    #[ts(type = "number")]
+    pub interval_ms: u64,
+    #[ts(type = "number")]
+    pub timeout_ms: u64,
+    pub fail_threshold: u32,
+    #[ts(type = "number")]
+    pub busy_grace_ms: u64,
+    #[ts(type = "number")]
+    pub deep_interval_ms: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -271,66 +299,89 @@ pub struct ReasoningSettings {
 #[ts(export)]
 pub struct ConfigView {
     pub public_model_name: String,
-    pub context_window: Num,
+    #[ts(type = "number")]
+    pub context_window: u64,
     pub no_server_message: String,
     pub reasoning: ReasoningSettings,
     pub inject_stream_usage: bool,
     #[serde(rename = "maxBodyMB")]
-    #[ts(rename = "maxBodyMB")]
-    pub max_body_mb: Num,
-    pub busy_wait_ms: Num,
+    #[ts(rename = "maxBodyMB", type = "number")]
+    pub max_body_mb: u64,
+    #[ts(type = "number")]
+    pub busy_wait_ms: u64,
     pub probe: ProbeSettings,
     pub admin_password_from_env: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct ProbeUpdate {
-    pub interval_ms: Option<Num>,
-    pub timeout_ms: Option<Num>,
-    pub fail_threshold: Option<Num>,
-    pub busy_grace_ms: Option<Num>,
-    pub deep_interval_ms: Option<Num>,
+    #[ts(optional, type = "number")]
+    pub interval_ms: Option<u64>,
+    #[ts(optional, type = "number")]
+    pub timeout_ms: Option<u64>,
+    #[ts(optional)]
+    pub fail_threshold: Option<u32>,
+    #[ts(optional, type = "number")]
+    pub busy_grace_ms: Option<u64>,
+    #[ts(optional, type = "number")]
+    pub deep_interval_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct ReasoningUpdate {
+    #[ts(optional)]
     pub mode: Option<ReasoningMode>,
+    #[ts(optional)]
     pub value: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct ConfigUpdate {
+    #[ts(optional)]
     pub public_model_name: Option<String>,
-    pub context_window: Option<Num>,
+    #[ts(optional, type = "number")]
+    pub context_window: Option<u64>,
+    #[ts(optional)]
     pub no_server_message: Option<String>,
+    #[ts(optional)]
     pub reasoning: Option<ReasoningUpdate>,
+    #[ts(optional)]
     pub inject_stream_usage: Option<bool>,
     #[serde(rename = "maxBodyMB")]
-    #[ts(rename = "maxBodyMB")]
-    pub max_body_mb: Option<Num>,
-    pub busy_wait_ms: Option<Num>,
+    #[ts(rename = "maxBodyMB", optional, type = "number")]
+    pub max_body_mb: Option<u64>,
+    #[ts(optional, type = "number")]
+    pub busy_wait_ms: Option<u64>,
+    #[ts(optional)]
     pub probe: Option<ProbeUpdate>,
+    #[ts(optional)]
     pub new_admin_password: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct BackendInput {
+    #[ts(optional)]
     pub name: Option<String>,
+    #[ts(optional)]
     pub url: Option<String>,
+    #[ts(optional)]
     pub api_key: Option<String>,
+    #[ts(optional)]
     pub enabled: Option<bool>,
+    #[ts(optional)]
     pub deep_probe: Option<bool>,
+    #[ts(optional)]
     pub health_path: Option<String>,
     /// Either a JSON object or a JSON string to parse.
-    #[ts(type = "Record<string, unknown> | string")]
+    #[ts(optional, type = "Record<string, unknown> | string")]
     pub extra_body: Option<Value>,
 }
 
@@ -341,17 +392,22 @@ pub struct OrderInput {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
+#[serde(default)]
 #[ts(export)]
 pub struct UserCreate {
     pub name: String,
+    #[ts(optional)]
     pub priority: Option<Vec<String>>,
 }
 
 /// `priority` distinguishes "absent" (leave alone) from `null` (use the global order).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
+#[serde(default)]
 #[ts(export)]
 pub struct UserUpdate {
+    #[ts(optional)]
     pub name: Option<String>,
+    #[ts(optional)]
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "double_option")]
     #[ts(type = "string[] | null", optional)]
@@ -381,32 +437,38 @@ pub struct HaView {
     pub peer_url: String,
     pub node_name: String,
     pub sync_token: String,
-    pub rev: Num,
-    pub last_sync_at: Num,
+    #[ts(type = "number")]
+    pub rev: i64,
+    #[ts(type = "number")]
+    pub last_sync_at: i64,
     pub sync_ok: Option<bool>,
     pub sync_error: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct HaUpdate {
+    #[ts(optional)]
     pub role: Option<HaRole>,
+    #[ts(optional)]
     pub peer_url: Option<String>,
+    #[ts(optional)]
     pub sync_token: Option<String>,
+    #[ts(optional)]
     pub node_name: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, TS)]
-#[ts(export)]
-pub struct DrainInput {
-    pub on: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
 #[ts(export)]
 pub struct LoginInput {
     pub password: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, TS)]
+#[ts(export)]
+pub struct OkResp {
+    pub ok: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]

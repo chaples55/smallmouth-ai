@@ -1,12 +1,12 @@
 import { createSignal } from 'solid-js';
-import { api } from '../lib';
+import { ctrl } from '../lib';
 
 export default function Login(props: { onDone: () => void }) {
   const [pw, setPw] = createSignal('');
   const [err, setErr] = createSignal('');
   const go = async () => {
     try {
-      await api('POST', '/api/login', { password: pw() });
+      await ctrl.login({ password: pw() });
       props.onDone();
     } catch (e) {
       setErr((e as Error).message);

@@ -32,8 +32,8 @@ fn nf<T>(m: impl Into<String>) -> Result<T, ApiErr> {
     Err(ApiErr(404, m.into()))
 }
 type R<T> = Result<Json<T>, ApiErr>;
-fn ok() -> Json<Value> {
-    Json(json!({"ok": true}))
+fn ok() -> Json<OkResp> {
+    Json(OkResp { ok: true })
 }
 
 fn bearer(h: &axum::http::HeaderMap) -> Option<String> {
@@ -114,7 +114,7 @@ fn auth_epoch(app: &App) -> String {
 
 fn finish(s: UsageStat) -> UsageRow {
     let tps = if s.gen_ms > 0.0 { Some(((s.gen_tok / s.gen_ms * 1000.0) * 10.0).round() / 10.0) } else { None };
-    let ttfb = if s.ttfb_n > 0.0 { Some((s.ttfb_ms / s.ttfb_n).round()) } else { None };
+    let ttfb = if s.ttfb_n > 0 { Some(((s.ttfb_ms as f64) / (s.ttfb_n as f64)).round() as u64) } else { None };
     UsageRow { stat: s, tps, ttfb }
 }
 
@@ -143,19 +143,18 @@ fn backend_view(app: &App, b: &Backend) -> BackendView {
         id: b.id.clone(), name: b.name.clone(), url: b.url.clone(), enabled: b.enabled, has_key: !b.api_key.is_empty(), extra_body: b.extra_body.clone(),
         deep_probe: b.deep_probe, health_path: b.health_path.clone().unwrap_or_default(), ready: s.ready && b.enabled,
         status: if b.enabled { s.status.clone() } else { BackendStatus::Disabled }, reason: s.reason.clone(), models: s.models.clone(), served: s.served.clone(),
-        inflight: rt.inflight.load(Ordering::Relaxed) as f64, last_probe_at: s.last_probe_at as f64, last_change: s.last_change as f64, probe_ms: s.probe_ms.map(|x| x as f64),
+        inflight: rt.inflight.load(Ordering::Relaxed), last_probe_at: s.last_probe_at, last_change: s.last_change, probe_ms: s.probe_ms,
     }
 }
 fn user_view(u: &User) -> UserView {
-    UserView { id: u.id.clone(), name: u.name.clone(), key_hint: u.key_hint.clone(), enabled: u.enabled, priority: u.priority.clone(), created_at: u.created_at as f64 }
+    UserView { id: u.id.clone(), name: u.name.clone(), key_hint: u.key_hint.clone(), enabled: u.enabled, priority: u.priority.clone(), created_at: u.created_at }
 }
 
 pub fn node_info(app: &App) -> NodeInfo {
     let snap = app.snap();
-    let inflight = app.inflight.load(Ordering::Relaxed) as f64;
     NodeInfo {
-        name: snap.cfg.ha.node_name.clone(), role: snap.cfg.ha.role, version: app.version.clone(), started_at: app.started_at as f64, pid: std::process::id() as f64,
-        draining: app.draining.load(Ordering::Relaxed), inflight, connections: inflight, last_activity_at: app.last_activity.load(Ordering::Relaxed) as f64,
+        name: snap.cfg.ha.node_name.clone(), role: snap.cfg.ha.role, version: app.version.clone(), started_at: app.started_at, pid: std::process::id(),
+        draining: app.draining.load(Ordering::Relaxed), inflight: app.inflight.load(Ordering::Relaxed), last_activity_at: app.last_activity.load(Ordering::Relaxed),
         owner: app.owner.load(Ordering::Relaxed),
     }
 }
@@ -168,19 +167,20 @@ async fn state(State(app): S) -> Json<StateView> {
     let snap = app.snap();
     let primary = app.global_primary(&snap).map(|b| b.id);
     let today = aggregate(&app, false, 1);
+    let today_requests: u64 = today.values().map(|s| s.req).sum();
     let backends: Vec<BackendStateView> = snap.cfg.backends.iter().map(|b| {
         let v = backend_view(&app, b);
         BackendStateView { today: finish(today.get(&b.id).cloned().unwrap_or_default()), backend: v }
     }).collect();
-    let online = backends.iter().filter(|b| b.backend.ready && b.backend.enabled).count() as f64;
-    let inflight = backends.iter().map(|b| b.backend.inflight).sum();
+    let online = backends.iter().filter(|b| b.backend.ready && b.backend.enabled).count() as u32;
+    let inflight: i64 = backends.iter().map(|b| b.backend.inflight).sum();
     let ha = app.ha.lock().unwrap().clone();
     let events: Vec<EventRec> = app.events.lock().unwrap().iter().rev().take(40).cloned().collect();
     let users = snap.cfg.users.iter().map(|u| UserStateView { user: user_view(u), primary: app.candidates(&snap, Some(u)).first().map(|b| b.id.clone()) }).collect();
     Json(StateView {
-        now: now_ms() as f64, primary, public_model_name: snap.cfg.public_model_name.clone(),
-        ha: HaBrief { role: snap.cfg.ha.role, node_name: snap.cfg.ha.node_name.clone(), peer_url: snap.cfg.ha.peer_url.clone(), sync_ok: ha.ok, last_sync_at: ha.last_sync_at as f64 },
-        node: node_info(&app), online, total: backends.len() as f64, inflight, backends, events, users,
+        now: now_ms(), primary, public_model_name: snap.cfg.public_model_name.clone(),
+        ha: HaBrief { role: snap.cfg.ha.role, node_name: snap.cfg.ha.node_name.clone(), peer_url: snap.cfg.ha.peer_url.clone(), sync_ok: ha.ok, last_sync_at: ha.last_sync_at },
+        node: node_info(&app), online, total: backends.len() as u32, inflight, today_requests, backends, events, users,
     })
 }
 
@@ -205,7 +205,7 @@ async fn usage(State(app): S, Query(q): Query<Lim>) -> Json<UsageView> {
         let all: Vec<(&String, &DayStats)> = st.daily.iter().collect();
         let skip = all.len().saturating_sub(30);
         all.into_iter().skip(skip).map(|(day, d)| {
-            let mut t = DailyTotal { day: day.clone(), req: 0.0, pt: 0.0, ct: 0.0 };
+            let mut t = DailyTotal { day: day.clone(), req: 0, pt: 0, ct: 0 };
             for a in d.backend.values() { t.req += a.req; t.pt += a.pt; t.ct += a.ct; }
             t
         }).collect()
@@ -228,10 +228,10 @@ async fn usage(State(app): S, Query(q): Query<Lim>) -> Json<UsageView> {
 async fn get_config(State(app): S) -> Json<ConfigView> {
     let c = app.snap().cfg.clone();
     Json(ConfigView {
-        public_model_name: c.public_model_name, context_window: c.context_window as f64, no_server_message: c.no_server_message,
+        public_model_name: c.public_model_name, context_window: c.context_window, no_server_message: c.no_server_message,
         reasoning: ReasoningSettings { mode: c.reasoning.mode, value: c.reasoning.value }, inject_stream_usage: c.inject_stream_usage,
-        max_body_mb: c.max_body_mb as f64, busy_wait_ms: c.busy_wait_ms as f64,
-        probe: ProbeSettings { interval_ms: c.probe.interval_ms as f64, timeout_ms: c.probe.timeout_ms as f64, fail_threshold: c.probe.fail_threshold as f64, busy_grace_ms: c.probe.busy_grace_ms as f64, deep_interval_ms: c.probe.deep_interval_ms as f64 },
+        max_body_mb: c.max_body_mb, busy_wait_ms: c.busy_wait_ms,
+        probe: ProbeSettings { interval_ms: c.probe.interval_ms, timeout_ms: c.probe.timeout_ms, fail_threshold: c.probe.fail_threshold, busy_grace_ms: c.probe.busy_grace_ms, deep_interval_ms: c.probe.deep_interval_ms },
         admin_password_from_env: std::env::var("ADMIN_PASSWORD").map(|v| !v.is_empty()).unwrap_or(false),
     })
 }
@@ -241,7 +241,7 @@ fn valid_model_name(s: &str) -> bool {
     (1..=64).contains(&n) && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-' || c == ' ' || c == ':')
 }
 
-async fn put_config(State(app): S, Json(b): Json<ConfigUpdate>) -> R<Value> {
+async fn put_config(State(app): S, Json(b): Json<ConfigUpdate>) -> R<OkResp> {
     if std::env::var("ADMIN_PASSWORD").map(|v| !v.is_empty()).unwrap_or(false) && b.new_admin_password.is_some() {
         return bad("admin password is set via ADMIN_PASSWORD env");
     }
@@ -251,8 +251,8 @@ async fn put_config(State(app): S, Json(b): Json<ConfigUpdate>) -> R<Value> {
             c.public_model_name = n.clone();
         }
         if let Some(n) = b.context_window {
-            if !(512.0..=1e8).contains(&n) { return bad("invalid context window"); }
-            c.context_window = n.round() as u64;
+            if !(512..=100_000_000).contains(&n) { return bad("invalid context window"); }
+            c.context_window = n;
         }
         if let Some(m) = &b.no_server_message {
             if m.trim().is_empty() { return bad("message cannot be empty"); }
@@ -266,14 +266,14 @@ async fn put_config(State(app): S, Json(b): Json<ConfigUpdate>) -> R<Value> {
             }
         }
         if let Some(v) = b.inject_stream_usage { c.inject_stream_usage = v; }
-        if let Some(v) = b.max_body_mb { c.max_body_mb = v.clamp(1.0, 512.0) as u64; }
-        if let Some(v) = b.busy_wait_ms { c.busy_wait_ms = v.clamp(0.0, 3_600_000.0) as u64; }
+        if let Some(v) = b.max_body_mb { c.max_body_mb = v.clamp(1, 512); }
+        if let Some(v) = b.busy_wait_ms { c.busy_wait_ms = v.min(3_600_000); }
         if let Some(p) = &b.probe {
-            if let Some(v) = p.interval_ms { c.probe.interval_ms = v.clamp(200.0, 300_000.0) as u64; }
-            if let Some(v) = p.timeout_ms { c.probe.timeout_ms = v.clamp(200.0, 120_000.0) as u64; }
-            if let Some(v) = p.fail_threshold { c.probe.fail_threshold = v.clamp(1.0, 100.0) as u32; }
-            if let Some(v) = p.busy_grace_ms { c.probe.busy_grace_ms = v.clamp(0.0, 3_600_000.0) as u64; }
-            if let Some(v) = p.deep_interval_ms { c.probe.deep_interval_ms = v.clamp(1_000.0, 3_600_000.0) as u64; }
+            if let Some(v) = p.interval_ms { c.probe.interval_ms = v.clamp(200, 300_000); }
+            if let Some(v) = p.timeout_ms { c.probe.timeout_ms = v.clamp(200, 120_000); }
+            if let Some(v) = p.fail_threshold { c.probe.fail_threshold = v.clamp(1, 100); }
+            if let Some(v) = p.busy_grace_ms { c.probe.busy_grace_ms = v.min(3_600_000); }
+            if let Some(v) = p.deep_interval_ms { c.probe.deep_interval_ms = v.clamp(1_000, 3_600_000); }
         }
         if let Some(pw) = &b.new_admin_password {
             if !pw.is_empty() {
@@ -341,7 +341,7 @@ async fn add_backend(State(app): S, Json(i): Json<BackendInput>) -> R<BackendVie
     Ok(Json(backend_view(&app, &b)))
 }
 
-async fn order_backends(State(app): S, Json(i): Json<OrderInput>) -> R<Value> {
+async fn order_backends(State(app): S, Json(i): Json<OrderInput>) -> R<OkResp> {
     app.try_mutate(|c| {
         let mut set = std::collections::HashSet::new();
         if i.ids.len() != c.backends.len() || !i.ids.iter().all(|id| set.insert(id.clone()) && c.backends.iter().any(|b| &b.id == id)) {
@@ -380,7 +380,7 @@ async fn edit_backend(State(app): S, Path(id): Path<String>, Json(i): Json<Backe
     Ok(Json(backend_view(&app, &b)))
 }
 
-async fn del_backend(State(app): S, Path(id): Path<String>) -> R<Value> {
+async fn del_backend(State(app): S, Path(id): Path<String>) -> R<OkResp> {
     let name = app.try_mutate(|c| {
         let Some(pos) = c.backends.iter().position(|b| b.id == id) else { return nf("no such server") };
         let b = c.backends.remove(pos);
@@ -454,7 +454,7 @@ async fn regen_user(State(app): S, Path(id): Path<String>) -> R<UserCreated> {
     Ok(Json(UserCreated { user: user_view(&u), key }))
 }
 
-async fn del_user(State(app): S, Path(id): Path<String>) -> R<Value> {
+async fn del_user(State(app): S, Path(id): Path<String>) -> R<OkResp> {
     app.try_mutate(|c| {
         let n = c.users.len();
         c.users.retain(|u| u.id != id);
@@ -469,7 +469,7 @@ async fn del_user(State(app): S, Path(id): Path<String>) -> R<Value> {
 fn ha_view(app: &App) -> HaView {
     let c = app.snap().cfg.clone();
     let h = app.ha.lock().unwrap().clone();
-    HaView { role: c.ha.role, peer_url: c.ha.peer_url, node_name: c.ha.node_name, sync_token: c.ha.sync_token, rev: c.rev as f64, last_sync_at: h.last_sync_at as f64, sync_ok: h.ok, sync_error: h.error }
+    HaView { role: c.ha.role, peer_url: c.ha.peer_url, node_name: c.ha.node_name, sync_token: c.ha.sync_token, rev: c.rev, last_sync_at: h.last_sync_at, sync_ok: h.ok, sync_error: h.error }
 }
 
 async fn ha_export(State(app): S) -> Json<Value> {

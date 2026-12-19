@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from 'solid-js';
-import { api, authed, closeModal, modalView, refresh, setAuthed, startPolling, state, stopPolling, toasts } from './lib';
+import { authed, closeModal, ctrl, modalView, refresh, setAuthed, startPolling, state, stopPolling, toasts } from './lib';
 import Login from './tabs/Login';
 import Overview from './tabs/Overview';
 import Requests from './tabs/Requests';
@@ -17,11 +17,11 @@ export default function App() {
   const pick = (t: Tab) => { setTab(t); localStorage.setItem('tab', t); };
 
   onMount(async () => {
-    try { await api('GET', '/api/session'); setAuthed(true); startPolling(); } catch { setAuthed(false); }
+    try { await ctrl.session(); setAuthed(true); startPolling(); } catch { setAuthed(false); }
   });
   onCleanup(stopPolling);
 
-  const logout = async () => { await api('POST', '/api/logout').catch(() => {}); stopPolling(); setAuthed(false); };
+  const logout = async () => { await ctrl.logout().catch(() => {}); stopPolling(); setAuthed(false); };
   const primary = () => state()?.backends.find((b) => b.id === state()!.primary);
 
   return (

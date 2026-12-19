@@ -3,4 +3,4 @@
 /**
  * `priority` distinguishes "absent" (leave alone) from `null` (use the global order).
  */
-export type UserUpdate = { name: string | null, enabled: boolean | null, priority?: string[] | null, };
+export type UserUpdate = { name?: string, enabled?: boolean, priority?: string[] | null, };

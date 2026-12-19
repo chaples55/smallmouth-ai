@@ -1,9 +1,8 @@
 import { For, createResource } from 'solid-js';
-import type { RequestRec } from '../generated/RequestRec';
-import { api, clock, fmt, ms, tick } from '../lib';
+import { clock, ctrl, fmt, ms, tick } from '../lib';
 
 export default function Requests() {
-  const [rows] = createResource(tick, () => api<RequestRec[]>('GET', '/api/requests?limit=150'));
+  const [rows] = createResource(tick, () => ctrl.requests(150));
   return (
     <div class="panel">
       <h2>Recent requests <span class="mut" style={{ 'text-transform': 'none', 'letter-spacing': '0' }}>(newest first · speeds are decode tok/s)</span></h2>

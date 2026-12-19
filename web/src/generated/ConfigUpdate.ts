@@ -2,4 +2,4 @@
 import type { ProbeUpdate } from "./ProbeUpdate";
 import type { ReasoningUpdate } from "./ReasoningUpdate";
 
-export type ConfigUpdate = { publicModelName: string | null, contextWindow: number | null, noServerMessage: string | null, reasoning: ReasoningUpdate | null, injectStreamUsage: boolean | null, maxBodyMB: number | null, busyWaitMs: number | null, probe: ProbeUpdate | null, newAdminPassword: string | null, };
+export type ConfigUpdate = { publicModelName?: string, contextWindow?: number, noServerMessage?: string, reasoning?: ReasoningUpdate, injectStreamUsage?: boolean, maxBodyMB?: number, busyWaitMs?: number, probe?: ProbeUpdate, newAdminPassword?: string, };

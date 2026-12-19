@@ -1,7 +1,23 @@
 // API client, shared state and formatting helpers.
 import { createSignal } from 'solid-js';
-import type { StateView } from './generated/StateView';
+import type { ApiError } from './generated/ApiError';
+import type { BackendInput } from './generated/BackendInput';
 import type { BackendStateView } from './generated/BackendStateView';
+import type { BackendView } from './generated/BackendView';
+import type { ConfigUpdate } from './generated/ConfigUpdate';
+import type { ConfigView } from './generated/ConfigView';
+import type { HaUpdate } from './generated/HaUpdate';
+import type { HaView } from './generated/HaView';
+import type { LoginInput } from './generated/LoginInput';
+import type { OkResp } from './generated/OkResp';
+import type { OrderInput } from './generated/OrderInput';
+import type { RequestRec } from './generated/RequestRec';
+import type { StateView } from './generated/StateView';
+import type { UsageView } from './generated/UsageView';
+import type { UserCreate } from './generated/UserCreate';
+import type { UserCreated } from './generated/UserCreated';
+import type { UserUpdate } from './generated/UserUpdate';
+import type { UserView } from './generated/UserView';
 
 export class ApiFailure extends Error {
   status: number;
@@ -16,7 +32,7 @@ export const [state, setState] = createSignal<StateView | null>(null);
 /** Bumps on every successful poll; tabs key their own fetches on it. */
 export const [tick, setTick] = createSignal(0);
 
-export async function api<T = unknown>(method: string, url: string, body?: unknown): Promise<T> {
+async function api<Res, Body = undefined>(method: string, url: string, body?: Body): Promise<Res> {
   const r = await fetch(url, {
     method,
     headers: body !== undefined ? { 'content-type': 'application/json' } : {},
@@ -27,10 +43,35 @@ export async function api<T = unknown>(method: string, url: string, body?: unkno
     setAuthed(false);
     throw new ApiFailure('login required', 401);
   }
-  const j = (await r.json().catch(() => ({}))) as { error?: string };
+  const j = (await r.json().catch(() => ({}))) as Partial<ApiError>;
   if (!r.ok) throw new ApiFailure(j.error || `HTTP ${r.status}`, r.status);
-  return j as T;
+  return j as Res;
 }
+
+/** End-to-end typed control API client backed by ts-rs generated contracts. */
+export const ctrl = {
+  session: () => api<OkResp>('GET', '/api/session'),
+  login: (body: LoginInput) => api<OkResp, LoginInput>('POST', '/api/login', body),
+  logout: () => api<OkResp>('POST', '/api/logout'),
+  state: () => api<StateView>('GET', '/api/state'),
+  requests: (limit = 150) => api<RequestRec[]>('GET', `/api/requests?limit=${limit}`),
+  usage: (days: number) => api<UsageView>('GET', `/api/usage?days=${days}`),
+  getConfig: () => api<ConfigView>('GET', '/api/config'),
+  putConfig: (body: ConfigUpdate) => api<OkResp, ConfigUpdate>('PUT', '/api/config', body),
+  addBackend: (body: BackendInput) => api<BackendView, BackendInput>('POST', '/api/backends', body),
+  editBackend: (id: string, body: BackendInput) => api<BackendView, BackendInput>('PUT', `/api/backends/${id}`, body),
+  delBackend: (id: string) => api<OkResp>('DELETE', `/api/backends/${id}`),
+  orderBackends: (body: OrderInput) => api<OkResp, OrderInput>('PUT', '/api/backends/order', body),
+  probeBackend: (id: string) => api<BackendView>('POST', `/api/backends/${id}/probe`),
+  listUsers: () => api<UserView[]>('GET', '/api/users'),
+  addUser: (body: UserCreate) => api<UserCreated, UserCreate>('POST', '/api/users', body),
+  editUser: (id: string, body: UserUpdate) => api<UserView, UserUpdate>('PUT', `/api/users/${id}`, body),
+  regenUser: (id: string) => api<UserCreated>('POST', `/api/users/${id}/regenerate`),
+  delUser: (id: string) => api<OkResp>('DELETE', `/api/users/${id}`),
+  getHa: () => api<HaView>('GET', '/api/ha'),
+  putHa: (body: HaUpdate) => api<HaView, HaUpdate>('PUT', '/api/ha', body),
+  promoteHa: () => api<HaView>('POST', '/api/ha/promote'),
+};
 
 /* toasts + modal host */
 export const [toasts, setToasts] = createSignal<{ id: number; msg: string; bad: boolean }[]>([]);
@@ -52,7 +93,7 @@ export const closeModal = () => setModalView(null);
 let timer: ReturnType<typeof setInterval> | undefined;
 export async function refresh() {
   try {
-    setState(await api<StateView>('GET', '/api/state'));
+    setState(await ctrl.state());
     setTick((t) => t + 1);
   } catch { /* 401 handled in api(); network errors keep the last state */ }
 }

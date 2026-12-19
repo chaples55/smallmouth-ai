@@ -1,8 +1,9 @@
 import { Show, createResource, createSignal, type JSX } from 'solid-js';
 import type { ConfigView } from '../generated/ConfigView';
+import type { HaRole } from '../generated/HaRole';
 import type { HaView } from '../generated/HaView';
 import type { ReasoningMode } from '../generated/ReasoningMode';
-import { ago, api, guard, refresh, toast } from '../lib';
+import { ago, ctrl, guard, refresh, toast } from '../lib';
 
 /** Hold the form values separately from the server copy so the 2 s refresh never overwrites typing. */
 function Form(props: { c: ConfigView; ha: HaView }) {
@@ -14,26 +15,26 @@ function Form(props: { c: ConfigView; ha: HaView }) {
     iu: c.injectStreamUsage, mb: String(c.maxBodyMB), bw: String(c.busyWaitMs), pint: String(c.probe.intervalMs), pto: String(c.probe.timeoutMs),
     pft: String(c.probe.failThreshold), pbg: String(c.probe.busyGraceMs), pw: '',
   });
-  const [h, setH] = createSignal({ name: ha.nodeName, role: ha.role as string, peer: ha.peerUrl, tok: ha.syncToken });
+  const [h, setH] = createSignal({ name: ha.nodeName, role: ha.role as HaRole, peer: ha.peerUrl, tok: ha.syncToken });
   const set = <K extends keyof ReturnType<typeof s>>(k: K, v: ReturnType<typeof s>[K]) => setS((o) => ({ ...o, [k]: v }));
-  const setHa = (k: 'name' | 'role' | 'peer' | 'tok', v: string) => setH((o) => ({ ...o, [k]: v }));
+  const setHa = <K extends keyof ReturnType<typeof h>>(k: K, v: ReturnType<typeof h>[K]) => setH((o) => ({ ...o, [k]: v }));
   const text = (k: 'model' | 'ctx' | 'rval' | 'mb' | 'bw' | 'pint' | 'pto' | 'pft' | 'pbg', type = 'text'): JSX.Element =>
     <input type={type} value={s()[k]} onInput={(e) => set(k, e.currentTarget.value)} />;
 
   const saveHa = guard(async () => {
-    await api('PUT', '/api/ha', { nodeName: h().name, role: h().role, peerUrl: h().peer, syncToken: h().tok });
+    await ctrl.putHa({ nodeName: h().name, role: h().role, peerUrl: h().peer, syncToken: h().tok });
     toast('HA settings saved');
     await refresh();
   });
   const promote = guard(async () => {
     if (!confirm('Promote this node? Only do this if the old primary is gone — two primaries will diverge.')) return;
-    await api('POST', '/api/ha/promote');
+    await ctrl.promoteHa();
     await refresh();
     toast('This node is now the primary');
   });
   const save = guard(async () => {
     const v = s();
-    await api('PUT', '/api/config', {
+    await ctrl.putConfig({
       publicModelName: v.model, contextWindow: num(v.ctx), noServerMessage: v.msg, reasoning: { mode: v.rmode, value: v.rval },
       injectStreamUsage: v.iu, maxBodyMB: num(v.mb), busyWaitMs: num(v.bw),
       probe: { intervalMs: num(v.pint), timeoutMs: num(v.pto), failThreshold: num(v.pft), busyGraceMs: num(v.pbg) },
@@ -53,7 +54,7 @@ function Form(props: { c: ConfigView; ha: HaView }) {
           <div><label>This node's name</label><input value={h().name} onInput={(e) => setHa('name', e.currentTarget.value)} /></div>
           <div>
             <label>Role</label>
-            <select value={h().role} onChange={(e) => setHa('role', e.currentTarget.value)}>
+            <select value={h().role} onChange={(e) => setHa('role', e.currentTarget.value as HaRole)}>
               <option value="primary">Primary (owns config)</option>
               <option value="replica">Replica (mirrors a primary)</option>
             </select>
@@ -127,6 +128,6 @@ function Form(props: { c: ConfigView; ha: HaView }) {
 
 export default function Settings() {
   // fetched once when the tab opens — never polled, so typing is never clobbered
-  const [data] = createResource(async () => ({ c: await api<ConfigView>('GET', '/api/config'), ha: await api<HaView>('GET', '/api/ha') }));
+  const [data] = createResource(async () => ({ c: await ctrl.getConfig(), ha: await ctrl.getHa() }));
   return <Show when={data()} fallback={<p class="mut">Loading…</p>}>{(d) => <Form c={d().c} ha={d().ha} />}</Show>;
 }

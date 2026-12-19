@@ -1,7 +1,6 @@
 import { For, createResource, createSignal } from 'solid-js';
 import type { NamedUsage } from '../generated/NamedUsage';
-import type { UsageView } from '../generated/UsageView';
-import { api, fmt, ms, tick } from '../lib';
+import { ctrl, fmt, ms, tick } from '../lib';
 
 const RANGES: [number, string][] = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [0, 'All time']];
 
@@ -41,7 +40,7 @@ function Table(props: { title: string; rows: NamedUsage[] }) {
 
 export default function Usage() {
   const [days, setDays] = createSignal(+(localStorage.getItem('udays') ?? 1));
-  const [u] = createResource(() => [tick(), days()] as const, ([, d]) => api<UsageView>('GET', '/api/usage?days=' + d));
+  const [u] = createResource(() => [tick(), days()] as const, ([, d]) => ctrl.usage(d));
   const pick = (d: number) => { setDays(d); localStorage.setItem('udays', String(d)); };
   const dmax = () => Math.max(1, ...(u.latest?.daily ?? []).map((d) => d.req));
   return (

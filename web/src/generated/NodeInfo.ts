@@ -8,11 +8,7 @@ export type NodeInfo = { name: string, role: HaRole, version: string, startedAt:
 /**
  * Requests currently being handled (health checks excluded).
  */
-inflight: number, 
-/**
- * Open client connections on the API port.
- */
-connections: number, lastActivityAt: number, 
+inflight: number, lastActivityAt: number, 
 /**
  * True when this process owns the control port (i.e. is the live instance, not a draining one).
  */

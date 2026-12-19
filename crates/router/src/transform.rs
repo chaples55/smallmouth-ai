@@ -4,19 +4,17 @@ use crate::state::Rt;
 use crate::util::now_ms;
 use api_types::ReasoningMode;
 use bytes::Bytes;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Default, Clone, Debug)]
 pub struct Timings {
     pub predicted_per_second: Option<f64>,
     pub predicted_ms: Option<f64>,
-    pub predicted_n: Option<f64>,
     pub prompt_per_second: Option<f64>,
 }
 
 #[derive(Default, Clone, Debug)]
 pub struct Metrics {
-    pub chunks: u64,
     pub first_token_at: Option<i64>,
     pub pt: Option<f64>,
     pub ct: Option<f64>,
@@ -25,6 +23,20 @@ pub struct Metrics {
 
 const STRIP_TOP: [&str; 8] = ["reasoning_effort", "reasoning", "thinking", "think", "max_thinking_tokens", "thinking_budget", "thinking_budget_tokens", "enable_thinking"];
 const STRIP_KWARGS: [&str; 4] = ["enable_thinking", "thinking", "reasoning_effort", "thinking_budget"];
+
+fn strip_reasoning(o: &mut Map<String, Value>) {
+    for k in STRIP_TOP {
+        o.remove(k);
+    }
+    if let Some(Value::Object(kw)) = o.get_mut("chat_template_kwargs") {
+        for k in STRIP_KWARGS {
+            kw.remove(k);
+        }
+        if kw.is_empty() {
+            o.remove("chat_template_kwargs");
+        }
+    }
+}
 
 /// Build the body sent to backend `b`: model → what the server reports, reasoning policy, usage request, per-server extras.
 pub fn shape_body(snap: &Snapshot, b: &Backend, rt: &Rt, parsed: &Value, injected: bool) -> Bytes {
@@ -40,23 +52,9 @@ pub fn shape_body(snap: &Snapshot, b: &Backend, rt: &Rt, parsed: &Value, injecte
             }
         }
         match snap.cfg.reasoning.mode {
-            ReasoningMode::ServerDefault => {
-                for k in STRIP_TOP {
-                    o.remove(k);
-                }
-                if let Some(Value::Object(kw)) = o.get_mut("chat_template_kwargs") {
-                    for k in STRIP_KWARGS {
-                        kw.remove(k);
-                    }
-                    if kw.is_empty() {
-                        o.remove("chat_template_kwargs");
-                    }
-                }
-            }
+            ReasoningMode::ServerDefault => strip_reasoning(o),
             ReasoningMode::Force if !snap.cfg.reasoning.value.is_empty() => {
-                for k in STRIP_TOP {
-                    o.remove(k);
-                }
+                strip_reasoning(o);
                 o.insert("reasoning_effort".into(), Value::String(snap.cfg.reasoning.value.clone()));
             }
             _ => {}
@@ -76,6 +74,26 @@ pub fn shape_body(snap: &Snapshot, b: &Backend, rt: &Rt, parsed: &Value, injecte
     Bytes::from(serde_json::to_vec(&v).unwrap_or_default())
 }
 
+/// Rewrite model fields on a parsed non-streaming JSON response (OpenAI, Anthropic, Responses API).
+pub fn rewrite_model_value(v: &mut Value, name: &str) -> bool {
+    let mut changed = false;
+    if let Value::Object(o) = v {
+        if matches!(o.get("model"), Some(Value::String(_))) {
+            o.insert("model".into(), Value::String(name.to_string()));
+            changed = true;
+        }
+        for nested in ["message", "response"] {
+            if let Some(Value::Object(inner)) = o.get_mut(nested) {
+                if matches!(inner.get("model"), Some(Value::String(_))) {
+                    inner.insert("model".into(), Value::String(name.to_string()));
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
 /* ───────────── scanning helpers (no regex dependency) ───────────── */
 
 fn skip_ws(b: &[u8], mut i: usize) -> usize {
@@ -84,6 +102,7 @@ fn skip_ws(b: &[u8], mut i: usize) -> usize {
     }
     i
 }
+
 fn find(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
     if n.is_empty() || h.len() < n.len() || from > h.len() - n.len() {
         return None;
@@ -105,12 +124,17 @@ pub fn rewrite_model(s: &str, name: &str) -> String {
                 let mut k = j + 1;
                 while k < b.len() {
                     match b[k] {
-                        b'\\' => k += 2,
+                        b'\\' => {
+                            k += 1;
+                            if k < b.len() {
+                                k += 1;
+                            }
+                        }
                         b'"' => break,
                         _ => k += 1,
                     }
                 }
-                if k < b.len() {
+                if k < b.len() && b[k] == b'"' && s.is_char_boundary(pos) && s.is_char_boundary(k + 1) {
                     return format!("{}\"model\":{}{}", &s[..pos], serde_json::to_string(name).unwrap_or_default(), &s[k + 1..]);
                 }
             }
@@ -129,6 +153,24 @@ fn has_usage(s: &str) -> bool {
         let j = skip_ws(b, pos + key.len());
         if b.get(j) == Some(&b':') && b.get(skip_ws(b, j + 1)) == Some(&b'{') {
             return true;
+        }
+        from = pos + key.len();
+    }
+    false
+}
+
+/// `"choices": []` present (tolerating optional whitespace)?
+fn has_empty_choices(s: &str) -> bool {
+    let b = s.as_bytes();
+    let key = b"\"choices\"";
+    let mut from = 0;
+    while let Some(pos) = find(b, key, from) {
+        let j = skip_ws(b, pos + key.len());
+        if b.get(j) == Some(&b':') {
+            let j = skip_ws(b, j + 1);
+            if b.get(j) == Some(&b'[') && b.get(skip_ws(b, j + 1)) == Some(&b']') {
+                return true;
+            }
         }
         from = pos + key.len();
     }
@@ -179,7 +221,6 @@ pub fn grab_usage(j: &Value, m: &mut Metrics) {
         m.timings = Some(Timings {
             predicted_per_second: t.get("predicted_per_second").and_then(n),
             predicted_ms: t.get("predicted_ms").and_then(n),
-            predicted_n: t.get("predicted_n").and_then(n),
             prompt_per_second: t.get("prompt_per_second").and_then(n),
         });
     }
@@ -207,13 +248,11 @@ impl SseProc {
             if let Ok(j) = serde_json::from_str::<Value>(payload) {
                 grab_usage(&j, m);
             }
-        } else if has_content(payload) {
-            m.chunks += 1;
-            if m.first_token_at.is_none() {
-                m.first_token_at = Some(now_ms());
-            }
         }
-        if self.injected && usage && payload.contains("\"choices\":[]") {
+        if m.first_token_at.is_none() && has_content(payload) {
+            m.first_token_at = Some(now_ms());
+        }
+        if self.injected && usage && has_empty_choices(payload) {
             return None;
         }
         Some(format!("data: {}", rewrite_model(payload, &self.model)))

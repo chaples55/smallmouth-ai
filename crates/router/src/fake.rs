@@ -2,7 +2,7 @@
 use crate::config::Snapshot;
 use crate::util::{now_ms, rid};
 use axum::body::Body;
-use axum::http::{header, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use axum::response::Response;
 use serde_json::{json, Value};
 
@@ -47,10 +47,18 @@ fn ev(out: &mut String, name: Option<&str>, data: Value) {
     out.push_str(&format!("data: {data}\n\n"));
 }
 
-/// Returns (response, status). Non-generation paths get a plain 503 error.
-pub fn fake_response(snap: &Snapshot, path: &str, parsed: Option<&Value>) -> (Response, u16) {
+/// Returns (response, status). Non-generation or non-POST paths get a plain 503 error.
+pub fn fake_response(snap: &Snapshot, method: &Method, path: &str, parsed: Option<&Value>) -> (Response, u16) {
     let msg = snap.cfg.no_server_message.clone();
     let model = snap.cfg.public_model_name.clone();
+    if *method != Method::POST {
+        let r = Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"error": {"message": msg, "type": "server_unavailable", "code": "503"}}).to_string()))
+            .unwrap();
+        return (r, 503);
+    }
     let stream = parsed.and_then(|p| p.get("stream")).and_then(|s| s.as_bool()).unwrap_or(false);
     let want_usage = parsed.and_then(|p| p.pointer("/stream_options/include_usage")).and_then(|s| s.as_bool()).unwrap_or(false);
     let created = now_ms() / 1000;

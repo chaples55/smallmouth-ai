@@ -8,7 +8,7 @@ use axum::serve::ListenerExt;
 use axum::Router;
 use smallmouth_router::state::App;
 use smallmouth_router::util::env_or;
-use smallmouth_router::{config, control, ha, info, probe, proxy, warn};
+use smallmouth_router::{config, control, ha, info, probe, proxy, stats, warn};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -138,14 +138,14 @@ async fn main() {
         })
     };
 
-    // periodic stats flush (owner only)
+    // periodic stats flush (owner only, non-blocking, skips disk write when idle)
     {
         let app = app.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
                 if app.owner.load(Ordering::Relaxed) {
-                    app.stats.lock().unwrap().flush_owner(&app.data_dir);
+                    stats::flush_owner_async(&app.stats, app.data_dir.clone()).await;
                 }
             }
         });

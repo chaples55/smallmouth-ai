@@ -2,7 +2,7 @@
 use crate::config::{Backend, Snapshot, User};
 use crate::fake::fake_response;
 use crate::state::{App, Rt, RtGuard};
-use crate::transform::{grab_usage, rewrite_model, shape_body, Metrics, SseProc};
+use crate::transform::{grab_usage, rewrite_model_value, shape_body, Metrics, SseProc};
 use crate::util::*;
 use api_types::RequestRec;
 use axum::body::Body;
@@ -181,8 +181,24 @@ fn safe_header_value(s: &str) -> Option<HeaderValue> {
     let ascii: String = s.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '-' }).collect();
     HeaderValue::from_str(ascii.trim()).ok()
 }
-const SKIP_REQ: [&str; 9] = ["host", "content-length", "connection", "authorization", "x-api-key", "accept-encoding", "transfer-encoding", "keep-alive", "upgrade"];
-const SKIP_RESP: [&str; 6] = ["content-length", "transfer-encoding", "connection", "content-encoding", "keep-alive", "upgrade"];
+const SKIP_REQ: [&str; 14] = [
+    "host", "content-length", "connection", "authorization", "x-api-key", "accept-encoding", "transfer-encoding",
+    "keep-alive", "upgrade", "te", "trailer", "proxy-connection", "proxy-authenticate", "proxy-authorization",
+];
+const SKIP_RESP: [&str; 11] = [
+    "content-length", "transfer-encoding", "connection", "content-encoding", "keep-alive", "upgrade",
+    "te", "trailer", "proxy-connection", "proxy-authenticate", "proxy-authorization",
+];
+
+fn connection_tokens(h: &HeaderMap) -> Vec<String> {
+    h.get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
 
 pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
@@ -238,15 +254,21 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
 
     let mut tried: Vec<String> = vec![];
     loop {
+        // Re-read current snapshot on every iteration so live config/user changes apply across failovers & 429 waits
+        let cur_snap = app.snap();
+        let cur_user = cur_snap.user(&user.id).cloned().unwrap_or_else(|| user.clone());
+        if !cur_user.enabled {
+            return err_resp(403, "This key has been disabled.", "permission_error");
+        }
         // next ready server in this user's order that we have not already given up on
-        let cands = app.candidates(&snap, Some(&user));
+        let cands = app.candidates(&cur_snap, Some(&cur_user));
         let Some(b) = cands.into_iter().find(|b| !tried.contains(&b.id)) else {
-            let (resp, status) = fake_response(&snap, &path, parsed.as_ref());
+            let (resp, status) = fake_response(&cur_snap, &parts.method, &path, parsed.as_ref());
             record(&app, &r, None, status, None, None, true, None);
             return resp;
         };
         tried.push(b.id.clone());
-        match try_backend(&app, &snap, &r, &b, &parts.method, &parts.headers, &path_q, &bytes, parsed.as_ref()).await {
+        match try_backend(&app, &cur_snap, &r, &b, &parts.method, &parts.headers, &path_q, &bytes, parsed.as_ref()).await {
             Attempt::Done(resp) => return resp,
             Attempt::Next(why) => app.event("failover", format!("{} → next server ({why})", b.name)),
         }
@@ -273,11 +295,14 @@ async fn try_backend(
     let busy_deadline = std::time::Instant::now() + Duration::from_millis(snap.cfg.busy_wait_ms);
     let mut busy_delay = 400u64;
 
+    let req_conn = connection_tokens(headers);
+
     loop {
         let mut rb = app.client.request(method.clone(), &url).body(body.clone()).header("accept-encoding", "identity");
         let mut hm = HeaderMap::new();
         for (k, v) in headers.iter() {
-            if SKIP_REQ.contains(&k.as_str()) {
+            let ks = k.as_str();
+            if SKIP_REQ.contains(&ks) || req_conn.iter().any(|c| c == ks) {
                 continue;
             }
             hm.append(k.clone(), v.clone());
@@ -306,37 +331,54 @@ async fn try_backend(
         let resp = match sent {
             Ok(r) => r,
             Err(e) => {
+                if crate::probe::is_refused(&e) {
+                    app.set_ready(b, false, "connection refused", None);
+                    return Attempt::Next("connect refused".into());
+                }
                 if !e.is_connect() && !e.is_timeout() && !retried_stale && t0.elapsed() < Duration::from_millis(2000) {
                     retried_stale = true; // stale keep-alive socket: one retry on the same server
                     continue;
-                }
-                if crate::probe::is_refused(&e) {
-                    app.set_ready(b, false, "connection refused", None);
                 }
                 return Attempt::Next(if e.is_timeout() { "timeout".into() } else if e.is_connect() { "connect failed".into() } else { format!("{e}") });
             }
         };
         let status = resp.status().as_u16();
         if status == 429 {
-            // server busy → wait on THIS server (the primary is the point), as long as it stays ready
-            if std::time::Instant::now() >= busy_deadline || !app.is_ready(&b.id) {
+            // server busy → wait on THIS server (the primary is the point), as long as it stays ready and enabled
+            let latest = app.snap();
+            let still_enabled = latest.backend(&b.id).map(|x| x.enabled).unwrap_or(false);
+            if std::time::Instant::now() >= busy_deadline || !still_enabled || !app.is_ready(&b.id) {
                 return Attempt::Next("busy for too long".into());
             }
             drop(resp);
-            tokio::time::sleep(Duration::from_millis(busy_delay)).await;
+            let wait_down = rt.down.notified();
+            tokio::pin!(wait_down);
+            wait_down.as_mut().enable();
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(busy_delay)) => {}
+                _ = &mut wait_down => return Attempt::Next("server went down while busy".into()),
+            }
             busy_delay = (busy_delay * 3 / 2).min(2000);
             continue;
         }
         if status == 502 || status == 503 || status == 504 {
+            let (a, bb) = (app.clone(), b.clone());
+            tokio::spawn(async move { crate::probe::probe_backend(&a, &bb).await });
             return Attempt::Next(format!("HTTP {status}"));
         }
 
         let ttfb = t0.elapsed().as_millis() as i64;
         rt.last_byte_at.store(now_ms(), Ordering::Relaxed);
         let ctype = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+        let is_sse = ctype.contains("text/event-stream");
+        let resp_conn = connection_tokens(resp.headers());
         let mut out = Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
         for (k, v) in resp.headers().iter() {
-            if SKIP_RESP.contains(&k.as_str()) {
+            let ks = k.as_str();
+            if SKIP_RESP.contains(&ks) || resp_conn.iter().any(|c| c == ks) {
+                continue;
+            }
+            if is_sse && (ks == "cache-control" || ks == "x-accel-buffering") {
                 continue;
             }
             out = out.header(k, v);
@@ -346,7 +388,7 @@ async fn try_backend(
         }
         let name = snap.cfg.public_model_name.clone();
 
-        if ctype.contains("text/event-stream") {
+        if is_sse {
             out = out.header("x-accel-buffering", "no").header(header::CACHE_CONTROL, "no-cache");
             let relay = Relay {
                 inner: Box::pin(resp.bytes_stream()), sse: Some(SseProc::new(r.injected, &name)), m: Metrics::default(), app: app.clone(),
@@ -361,11 +403,17 @@ async fn try_backend(
                 Err(e) => return Attempt::Next(format!("body read failed: {e}")),
             };
             let mut m = Metrics::default();
-            if let Ok(j) = serde_json::from_slice::<Value>(&bytes) {
-                grab_usage(&j, &mut m);
-            }
-            let s = String::from_utf8_lossy(&bytes);
-            let rewritten = if s.contains("\"model\"") { Bytes::from(rewrite_model(&s, &name)) } else { bytes.clone() };
+            let rewritten = match serde_json::from_slice::<Value>(&bytes) {
+                Ok(mut j) => {
+                    grab_usage(&j, &mut m);
+                    if rewrite_model_value(&mut j, &name) {
+                        Bytes::from(serde_json::to_vec(&j).unwrap_or_else(|_| bytes.to_vec()))
+                    } else {
+                        bytes.clone()
+                    }
+                }
+                Err(_) => bytes.clone(),
+            };
             let err = if status >= 400 { Some(format!("HTTP {status}")) } else { None };
             record(app, r, Some(b), status, Some(ttfb), Some(&m), false, err);
             drop(guard);

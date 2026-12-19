@@ -249,17 +249,20 @@ async fn put_config(State(app): S, Json(b): Json<ConfigUpdate>) -> R<Value> {
         }
         if let Some(r) = &b.reasoning {
             if let Some(mode) = r.mode { c.reasoning.mode = mode; }
-            if let Some(v) = &r.value { if !v.is_empty() { c.reasoning.value = v.clone(); } }
+            if let Some(v) = &r.value { if !v.trim().is_empty() { c.reasoning.value = v.trim().to_string(); } }
+            if c.reasoning.mode == ReasoningMode::Force && c.reasoning.value.trim().is_empty() {
+                return bad("reasoning value required in force mode");
+            }
         }
         if let Some(v) = b.inject_stream_usage { c.inject_stream_usage = v; }
         if let Some(v) = b.max_body_mb { c.max_body_mb = v.clamp(1.0, 512.0) as u64; }
-        if let Some(v) = b.busy_wait_ms { c.busy_wait_ms = v.max(0.0) as u64; }
+        if let Some(v) = b.busy_wait_ms { c.busy_wait_ms = v.clamp(0.0, 3_600_000.0) as u64; }
         if let Some(p) = &b.probe {
-            if let Some(v) = p.interval_ms { c.probe.interval_ms = v.max(1.0) as u64; }
-            if let Some(v) = p.timeout_ms { c.probe.timeout_ms = v.max(1.0) as u64; }
-            if let Some(v) = p.fail_threshold { c.probe.fail_threshold = v.max(1.0) as u32; }
-            if let Some(v) = p.busy_grace_ms { c.probe.busy_grace_ms = v.max(1.0) as u64; }
-            if let Some(v) = p.deep_interval_ms { c.probe.deep_interval_ms = v.max(1.0) as u64; }
+            if let Some(v) = p.interval_ms { c.probe.interval_ms = v.clamp(200.0, 300_000.0) as u64; }
+            if let Some(v) = p.timeout_ms { c.probe.timeout_ms = v.clamp(200.0, 120_000.0) as u64; }
+            if let Some(v) = p.fail_threshold { c.probe.fail_threshold = v.clamp(1.0, 100.0) as u32; }
+            if let Some(v) = p.busy_grace_ms { c.probe.busy_grace_ms = v.clamp(0.0, 3_600_000.0) as u64; }
+            if let Some(v) = p.deep_interval_ms { c.probe.deep_interval_ms = v.clamp(1_000.0, 3_600_000.0) as u64; }
         }
         if let Some(pw) = &b.new_admin_password {
             if !pw.is_empty() {
@@ -319,7 +322,6 @@ async fn add_backend(State(app): S, Json(i): Json<BackendInput>) -> R<BackendVie
         let mut o = mk_backend("", "");
         read_backend(&i, &mut o)?;
         if c.backends.iter().any(|x| x.url == o.url) { return bad("that server is already in the list"); }
-        for u in c.users.iter_mut() { if let Some(p) = &mut u.priority { p.push(o.id.clone()); } }
         c.backends.push(o.clone());
         Ok(o)
     })?;
@@ -346,12 +348,15 @@ async fn order_backends(State(app): S, Json(i): Json<OrderInput>) -> R<Value> {
 
 async fn edit_backend(State(app): S, Path(id): Path<String>, Json(i): Json<BackendInput>) -> R<BackendView> {
     let b = app.try_mutate(|c| {
-        let Some(o) = c.backends.iter_mut().find(|b| b.id == id) else { return nf("no such server") };
-        let before = o.url.clone();
-        let mut n = o.clone();
+        let Some(pos) = c.backends.iter().position(|b| b.id == id) else { return nf("no such server") };
+        let before = c.backends[pos].url.clone();
+        let mut n = c.backends[pos].clone();
         read_backend(&i, &mut n)?;
+        if c.backends.iter().any(|x| x.id != id && x.url == n.url) {
+            return bad("that server is already in the list");
+        }
         let changed = n.url != before;
-        *o = n.clone();
+        c.backends[pos] = n.clone();
         Ok((n, changed))
     })?;
     let (b, url_changed) = b;
@@ -411,15 +416,18 @@ async fn add_user(State(app): S, Json(i): Json<UserCreate>) -> R<UserCreated> {
 async fn edit_user(State(app): S, Path(id): Path<String>, Json(i): Json<UserUpdate>) -> R<UserView> {
     let u = app.try_mutate(|c| {
         let prio = match &i.priority { Some(p) => Some(read_priority(c, p)?), None => None };
-        let Some(u) = c.users.iter_mut().find(|u| u.id == id) else { return nf("no such user") };
+        let Some(pos) = c.users.iter().position(|u| u.id == id) else { return nf("no such user") };
         if let Some(n) = &i.name {
             let n: String = n.trim().chars().take(40).collect();
             if n.is_empty() { return bad("name required"); }
-            u.name = n;
+            if c.users.iter().any(|x| x.id != id && x.name.to_lowercase() == n.to_lowercase()) {
+                return bad("a user with that name already exists");
+            }
+            c.users[pos].name = n;
         }
-        if let Some(e) = i.enabled { u.enabled = e; }
-        if let Some(p) = prio { u.priority = p; }
-        Ok(u.clone())
+        if let Some(e) = i.enabled { c.users[pos].enabled = e; }
+        if let Some(p) = prio { c.users[pos].priority = p; }
+        Ok(c.users[pos].clone())
     })?;
     Ok(Json(user_view(&u)))
 }

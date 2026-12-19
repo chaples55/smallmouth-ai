@@ -93,7 +93,7 @@ pub struct App {
     snap: RwLock<Arc<Snapshot>>,
     pub rts: RwLock<HashMap<String, Arc<Rt>>>,
     pub events: Mutex<VecDeque<EventRec>>,
-    pub stats: Mutex<Stats>,
+    pub stats: Arc<Mutex<Stats>>,
     pub ha: Mutex<HaState>,
     pub client: reqwest::Client,
     pub probe_client: reqwest::Client,
@@ -104,7 +104,6 @@ pub struct App {
     pub owner: AtomicBool,
     pub draining: AtomicBool,
     pub inflight: AtomicI64,
-    pub connections: AtomicI64,
     pub last_activity: AtomicI64,
 }
 
@@ -122,8 +121,8 @@ impl App {
         let token = control_token(&data_dir);
         let app = Arc::new(App {
             data_dir, snap: RwLock::new(Arc::new(Snapshot::new(cfg))), rts: RwLock::new(HashMap::new()), events: Mutex::new(VecDeque::new()),
-            stats: Mutex::new(stats), ha: Mutex::new(HaState::default()), client, probe_client, control_token: token, version, started_at: now_ms(),
-            owner: AtomicBool::new(false), draining: AtomicBool::new(false), inflight: AtomicI64::new(0), connections: AtomicI64::new(0),
+            stats: Arc::new(Mutex::new(stats)), ha: Mutex::new(HaState::default()), client, probe_client, control_token: token, version, started_at: now_ms(),
+            owner: AtomicBool::new(false), draining: AtomicBool::new(false), inflight: AtomicI64::new(0),
             last_activity: AtomicI64::new(now_ms()),
         });
         app.sync_rts();
